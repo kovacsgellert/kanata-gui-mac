@@ -1,29 +1,38 @@
 #!/bin/sh
 # One-time privileged installer for kanata-gui-mac.
 #
-# Safe to re-run: an existing kanata binary is NEVER overwritten (TCC privacy
-# grants are per-binary-path, so replacing it would silently break Input
-# Monitoring / Accessibility), an installed Karabiner driver is left alone,
-# existing profiles are kept, the sudoers drop-in is only replaced after a
-# backup, and an existing daemon config (active profile) is preserved.
+# Safe to re-run: an installed Karabiner driver is left alone, existing
+# profiles are kept, the sudoers drop-in is only replaced after a backup, and
+# an existing daemon config (active profile, port, on/off) is preserved.
+#
+# kanata runs as root, so the daemon must never run a binary the user can
+# write to (e.g. Homebrew's /opt/homebrew/bin/kanata): any process running as
+# the user could swap it and get root on the next start. The installer
+# therefore keeps its own root-owned copy in /usr/local/libexec/kanata-gui/.
+# Input Monitoring / Accessibility are granted per binary path, so they have
+# to be granted to that copy once.
 #
 # Run as root (the app invokes it via osascript "with administrator
 # privileges", so the admin password is asked exactly once):
-#   sudo ./Scripts/install.sh [--kanata-version v1.12.0] [--driver-version v6.2.0] [--no-brew]
-# kanata itself is installed via Homebrew when possible (exact pinned
-# versions not covered by the brew formula fall back to GitHub releases).
+#   sudo ./Scripts/install.sh [--kanata-version v1.12.0] [--driver-version v6.2.0]
 set -eu
 
 KANATA_VERSION="v1.12.0"
 DRIVER_VERSION="v6.2.0"
-USE_BREW=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --kanata-version) KANATA_VERSION="${2:?missing value for --kanata-version}"; shift 2;;
     --driver-version) DRIVER_VERSION="${2:?missing value for --driver-version}"; shift 2;;
-    --no-brew) USE_BREW=0; shift;;
+    --no-brew) shift;; # accepted for compatibility; Homebrew is no longer used
     *) echo "unknown arg: $1" >&2; exit 1;;
   esac
+done
+
+valid_version() {
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'
+}
+for v in "$KANATA_VERSION" "$DRIVER_VERSION"; do
+  if ! valid_version "$v"; then echo "ERROR: invalid version '$v' (expected e.g. v1.12.0)" >&2; exit 1; fi
 done
 
 if [ "$(id -u)" -ne 0 ]; then echo "must run as root" >&2; exit 1; fi
@@ -32,25 +41,26 @@ if [ "$(id -u)" -ne 0 ]; then echo "must run as root" >&2; exit 1; fi
 # runs as root WITHOUT SUDO_USER, so prefer the console owner.
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || true)"
 if [ -z "$CONSOLE_USER" ] || [ "$CONSOLE_USER" = "root" ]; then
-  # shellcheck disable=SC2154
   CONSOLE_USER="${SUDO_USER:-${USER:-root}}"
 fi
-CONSOLE_HOME="$(eval echo "~$CONSOLE_USER")"
+CONSOLE_HOME="$(/usr/bin/dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')"
+[ -n "$CONSOLE_HOME" ] || CONSOLE_HOME="/Users/$CONSOLE_USER"
 
-ARCH="$(uname -m)"
-case "$ARCH" in
-  arm64|aarch64) KARCH="arm64"; KFILE_ARCH="arm64";;
-  *) KARCH="x64"; KFILE_ARCH="x64";;
+case "$(uname -m)" in
+  arm64|aarch64) KARCH="arm64";;
+  *) KARCH="x64";;
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_SUPPORT="$CONSOLE_HOME/Library/Application Support/kanata-gui"
 PROFILES="$APP_SUPPORT/profiles"
+CONFIG_DIR="$CONSOLE_HOME/.config/kanata"
 LIBEXEC="/usr/local/libexec/kanata-gui"
-KANATA_BIN="/usr/local/bin/kanata"
+KANATA_BIN="$LIBEXEC/kanata"
 LABEL="dev.kanata.gui.kanata"
 PLIST_DST="/Library/LaunchDaemons/$LABEL.plist"
+LOG_DIR="/Library/Logs/Kanata"
 SUDOERS_SRC="$REPO_ROOT/Resources/kanata-gui.sudoers"
 SUDOERS_DST="/etc/sudoers.d/kanata-gui"
 VHID_MANAGER="/Applications/.Karabiner-VirtualHIDDevice-Manager.app"
@@ -130,72 +140,40 @@ if [ -n "$HAVE_DRIVER" ]; then
   fi
 fi
 
-find_existing_kanata() {
-  for c in "$KANATA_BIN" /opt/homebrew/bin/kanata "$CONSOLE_HOME/bin/kanata"; do
-    if [ -x "$c" ]; then echo "$c"; return 0; fi
-  done
-  p="$(sudo -u "$CONSOLE_USER" sh -c 'command -v kanata' 2>/dev/null || true)"
-  if [ -n "$p" ] && [ -x "$p" ]; then echo "$p"; return 0; fi
-  return 1
-}
-
-# Locate Homebrew. Never run brew as root -- it refuses and would create
-# root-owned Cellar files. All brew invocations go through the console user.
-find_brew() {
-  for c in /opt/homebrew/bin/brew /usr/local/bin/brew; do
-    if [ -x "$c" ]; then echo "$c"; return 0; fi
-  done
-  p="$(sudo -u "$CONSOLE_USER" sh -c 'command -v brew' 2>/dev/null || true)"
-  if [ -n "$p" ] && [ -x "$p" ]; then echo "$p"; return 0; fi
-  return 1
-}
-
-ensure_homebrew() {
-  if BREW="$(find_brew)"; then
-    echo "==> using Homebrew at $BREW ($(sudo -u "$CONSOLE_USER" "$BREW" --version 2>/dev/null | head -1 || echo unknown))"
-    return 0
-  fi
-  echo "==> Homebrew not found, installing it as $CONSOLE_USER…"
-  # Official installer, run as the console user (it refuses root).
-  if sudo -u "$CONSOLE_USER" env HOME="$CONSOLE_HOME" \
-      /bin/bash -c "$(/usr/bin/curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
-    if BREW="$(find_brew)"; then
-      echo "==> Homebrew installed at $BREW"
-      return 0
-    fi
-  fi
-  echo "WARNING: Homebrew install failed; falling back to direct downloads." >&2
-  return 1
-}
-
 # Does "kanata --version" report the requested version? "v1.12.0" matches
 # "kanata 1.12.0".
 kanata_version_matches() {
-  want="${KANATA_VERSION#v}"; want="${want#V}"
+  want="${KANATA_VERSION#v}"
   have="$("$1" --version 2>/dev/null | head -1 || true)"
-  case "$have" in *"$want"*) return 0;; *) return 1;; esac
+  case "$have" in *" $want"|*" $want "*) return 0;; *) return 1;; esac
 }
 
-# Install kanata via Homebrew (as the console user). Returns 0 with the
-# binary path on stdout when the installed version satisfies KANATA_VERSION.
-brew_install_kanata() {
-  if ! BREW="$(find_brew)"; then return 1; fi
-  echo "==> installing kanata $KANATA_VERSION via Homebrew…"
-  # NOTE: brew upgrades replace the Cellar binary, which invalidates its
-  # Input Monitoring / Accessibility grants (TCC is per-binary-path).
-  # After `brew upgrade kanata`, re-grant in System Settings.
-  if ! sudo -u "$CONSOLE_USER" env HOME="$CONSOLE_HOME" "$BREW" install kanata; then
-    echo "    (brew install failed, will try direct download…)"
-    return 1
-  fi
-  if BIN="$(find_existing_kanata)" && kanata_version_matches "$BIN"; then
-    echo "$BIN"
-    return 0
-  fi
-  echo "    (brew provided $(BIN="$(find_existing_kanata)"; "$BIN" --version 2>/dev/null || echo unknown), want $KANATA_VERSION -- falling back to direct download…)"
+# Make a directory root-owned and writable by root only, so nothing running as
+# the user can swap what root later executes from it.
+secure_dir() {
+  mkdir -p "$1"
+  chown root:wheel "$1"
+  chmod 755 "$1"
+}
+
+# Install $1 as the root-owned kanata binary (atomic: copy, then rename).
+install_kanata_binary() {
+  cp -X "$1" "$KANATA_BIN.new"
+  chown root:wheel "$KANATA_BIN.new"
+  chmod 755 "$KANATA_BIN.new"
+  mv -f "$KANATA_BIN.new" "$KANATA_BIN"
+}
+
+# A kanata of the requested version that is already on disk (e.g. Homebrew's),
+# so the installer can copy it instead of downloading.
+find_matching_kanata() {
+  for c in /opt/homebrew/bin/kanata /usr/local/bin/kanata "$CONSOLE_HOME/bin/kanata"; do
+    if [ -x "$c" ] && kanata_version_matches "$c"; then echo "$c"; return 0; fi
+  done
   return 1
 }
 
+# Sets DL_BIN to the downloaded binary.
 download_kanata_release() {
   echo "==> downloading kanata $KANATA_VERSION"
   # Asset names changed across releases; try the current scheme, then the old one.
@@ -205,62 +183,55 @@ download_kanata_release() {
     echo "    (new asset name not found, trying legacy name…)"
     /usr/bin/curl -fL --max-time 120 -o "$WORK/kanata.zip" "$OLD_URL"
   fi
-  /usr/bin/unzip -o "$WORK/kanata.zip" -d "$WORK/kb"
+  /usr/bin/unzip -o -q "$WORK/kanata.zip" -d "$WORK/kb"
   # Prefer the exact non-cmd variant (matches kanata's own docs); the zips
   # also contain a cmd_allowed sibling which we must NOT pick by accident.
-  if [ -f "$WORK/kb/kanata_macos_${KFILE_ARCH}" ]; then
-    BIN="$WORK/kb/kanata_macos_${KFILE_ARCH}"
+  if [ -f "$WORK/kb/kanata_macos_${KARCH}" ]; then
+    DL_BIN="$WORK/kb/kanata_macos_${KARCH}"
   else
-    BIN="$(find "$WORK/kb" -maxdepth 2 -type f -name 'kanata_macos*' ! -name '*cmd_allowed*' | head -1)"
+    DL_BIN="$(find "$WORK/kb" -maxdepth 2 -type f -name 'kanata_macos*' ! -name '*cmd_allowed*' | head -1)"
   fi
-  if [ -z "${BIN:-}" ] || [ ! -f "$BIN" ]; then
+  if [ -z "${DL_BIN:-}" ] || [ ! -f "$DL_BIN" ]; then
     echo "ERROR: no kanata binary found in $KANATA_VERSION asset" >&2; exit 1
   fi
-  chmod +x "$BIN"
-  mv "$BIN" "$KANATA_BIN"
-  echo "==> installed $KANATA_BIN"
+  chmod +x "$DL_BIN"
 }
 
-# 1. kanata binary -- never overwrite an existing one.
-if EXISTING="$(find_existing_kanata)"; then
-  KANATA_BIN="$EXISTING"
-  echo "==> keeping existing kanata at $KANATA_BIN"
-  echo "    ($("$KANATA_BIN" --version 2>/dev/null || echo "version unknown"))"
-  echo "    (replacing it would invalidate its Input Monitoring / Accessibility grants)"
+# 1. kanata binary: a root-owned copy in $LIBEXEC. Replacing it invalidates
+# its Input Monitoring / Accessibility grants, so an existing copy of the
+# right version is never touched.
+secure_dir /usr/local/libexec
+secure_dir "$LIBEXEC"
+if [ -x "$KANATA_BIN" ] && kanata_version_matches "$KANATA_BIN"; then
+  echo "==> keeping existing kanata at $KANATA_BIN ($("$KANATA_BIN" --version 2>/dev/null | head -1))"
+  # Repair ownership in case an older install left it writable.
+  chown root:wheel "$KANATA_BIN"; chmod 755 "$KANATA_BIN"
 else
-  INSTALLED=""
-  if [ "$USE_BREW" -eq 1 ] && ensure_homebrew; then
-    INSTALLED="$(brew_install_kanata || true)"
+  if [ -e "$KANATA_BIN" ]; then
+    echo "==> replacing $KANATA_BIN ($("$KANATA_BIN" --version 2>/dev/null | head -1 || echo unknown)) with $KANATA_VERSION"
   fi
-  if [ -n "$INSTALLED" ]; then
-    KANATA_BIN="$INSTALLED"
-    echo "==> using Homebrew kanata at $KANATA_BIN"
-    echo "    ($("$KANATA_BIN" --version 2>/dev/null || echo "version unknown"))"
+  if SRC="$(find_matching_kanata)"; then
+    echo "==> copying kanata $KANATA_VERSION from $SRC"
   else
     download_kanata_release
+    SRC="$DL_BIN"
   fi
+  install_kanata_binary "$SRC"
+  echo "==> installed $KANATA_BIN ($("$KANATA_BIN" --version 2>/dev/null | head -1))"
+  echo "NOTE: grant Input Monitoring and Accessibility to $KANATA_BIN (System Settings > Privacy & Security)."
+  # Adds the binary to the Privacy & Security lists, so it only needs toggling on.
+  "$KANATA_BIN" --macos-request-permissions >/dev/null 2>&1 || true
 fi
-"$KANATA_BIN" --macos-request-permissions || true
 
 # 2. Karabiner driver -- never reinstall when a driver provider is present
 # (its version was already checked against kanata in step 0).
 # There is no Homebrew formula for the standalone
 # Karabiner-DriverKit-VirtualHIDDevice pkg, so it is fetched from GitHub
-# releases below; but an existing Karabiner-Elements install (app or brew
-# cask, which bundles and manages the same driver) also satisfies this.
-has_driver_provider() {
-  if [ -d "$VHID_MANAGER" ] || [ -d "$KE_APP" ]; then
-    return 0
-  fi
-  if BREW_CASK="$(find_brew)" \
-    && sudo -u "$CONSOLE_USER" env HOME="$CONSOLE_HOME" "$BREW_CASK" list --cask karabiner-elements >/dev/null 2>&1; then
-    return 0
-  fi
-  return 1
-}
+# releases below; an existing Karabiner-Elements install (which bundles and
+# manages the same driver) also satisfies this.
 if [ -n "$HAVE_DRIVER" ]; then
   echo "==> keeping existing Karabiner driver v$HAVE_DRIVER (matches kanata $KANATA_VERSION)"
-elif has_driver_provider; then
+elif [ -d "$VHID_MANAGER" ] || [ -d "$KE_APP" ]; then
   echo "==> keeping existing Karabiner driver (standalone manager or Karabiner-Elements present; not touching it)"
   echo "    (version unknown; ensure it is v${NEED_MAJOR}.x to match kanata $KANATA_VERSION)"
 else
@@ -296,11 +267,10 @@ if [ -d "$KE_APP" ] || /bin/launchctl print "$KE_VHID_SERVICE" >/dev/null 2>&1; 
     echo "==> Karabiner-Elements runs the VHID daemon, not installing our own"
   fi
 elif [ ! -f "$VHID_PLIST" ]; then
-  if [ -f "$REPO_ROOT/Resources/karabiner-vhid-daemon.plist" ]; then
-    cp -X "$REPO_ROOT/Resources/karabiner-vhid-daemon.plist" "$VHID_PLIST"
-    chown root:wheel "$VHID_PLIST"
-    /bin/launchctl bootstrap system "$VHID_PLIST" || true
-  fi
+  cp -X "$REPO_ROOT/Resources/karabiner-vhid-daemon.plist" "$VHID_PLIST"
+  chown root:wheel "$VHID_PLIST"
+  chmod 644 "$VHID_PLIST"
+  /bin/launchctl bootstrap system "$VHID_PLIST" || true
 else
   echo "==> VHID daemon plist already installed, leaving it alone"
   # Older installers cp'd it with the app bundle's quarantine xattr, which
@@ -308,106 +278,92 @@ else
   xattr -d com.apple.quarantine "$VHID_PLIST" 2>/dev/null || true
 fi
 
-# 3. App dirs + starter profile (only when the user has no .kbd anywhere yet).
+# 3. App dirs + starter profile, only when the user has no .kbd anywhere yet
+# (neither imported nor in ~/.config/kanata).
 sudo -u "$CONSOLE_USER" mkdir -p "$PROFILES"
-has_kbd() { for f in "$PROFILES"/*.kbd; do [ -e "$f" ] && return 0; done; return 1; }
-if ! has_kbd; then
+first_kbd() { # first *.kbd directly in, or one level below, each given dir
+  for d in "$@"; do
+    for f in "$d"/*.kbd "$d"/*/*.kbd; do
+      [ -f "$f" ] && { echo "$f"; return 0; }
+    done
+  done
+  return 1
+}
+if [ -f "$CONFIG_DIR/kanata.kbd" ]; then
+  FIRST_CFG="$CONFIG_DIR/kanata.kbd" # kanata's own default config location
+elif FIRST_CFG="$(first_kbd "$CONFIG_DIR" "$PROFILES")"; then
+  :
+else
   cp -X "$REPO_ROOT/Resources/sample.kbd" "$PROFILES/starter.kbd"
   chown "$CONSOLE_USER" "$PROFILES/starter.kbd"
-  echo "==> installed starter profile"
-else
-  echo "==> profiles already present, keeping them"
+  FIRST_CFG="$PROFILES/starter.kbd"
+  echo "==> no .kbd profiles found, installed a starter profile"
 fi
-FIRST_CFG=""
-for f in "$PROFILES"/*.kbd; do
-  [ -e "$f" ] || continue
-  FIRST_CFG="$f"; break
-done
-if [ -z "$FIRST_CFG" ]; then echo "ERROR: no .kbd profile available" >&2; exit 1; fi
 
-# 4. Helper scripts + sudoers. Back up a differing sudoers drop-in first.
-mkdir -p "$LIBEXEC"
-cp -X "$SCRIPT_DIR/switch-profile.sh" "$LIBEXEC/switch-profile.sh"
-chmod 755 "$LIBEXEC/switch-profile.sh"
+# 4. Helper script + sudoers. Back up a differing sudoers drop-in first
+# (sudoers ignores file names containing a dot, so backups stay inert).
+install -m 755 -o root -g wheel "$SCRIPT_DIR/switch-profile.sh" "$LIBEXEC/switch-profile.sh"
 /usr/sbin/visudo -c -f "$SUDOERS_SRC"
 if [ -f "$SUDOERS_DST" ] && ! cmp -s "$SUDOERS_SRC" "$SUDOERS_DST"; then
   BACKUP="$SUDOERS_DST.bak-$(date +%Y%m%d%H%M%S)"
   cp -p "$SUDOERS_DST" "$BACKUP"
   echo "==> backed up existing sudoers drop-in to $BACKUP"
 fi
-cp -X "$SUDOERS_SRC" "$SUDOERS_DST"
-chmod 0440 "$SUDOERS_DST"
+install -m 0440 -o root -g wheel "$SUDOERS_SRC" "$SUDOERS_DST"
 /usr/sbin/visudo -c -f "$SUDOERS_DST"
 
-# 5. LaunchDaemon for kanata (root). Kanata is INACTIVE by default:
+# 5. Logs: readable by the menu-bar app (it shows the tail when kanata fails).
+install -d -m 755 -o root -g wheel "$LOG_DIR"
+for f in kanata.out.log kanata.err.log; do
+  touch "$LOG_DIR/$f"
+  chown root:wheel "$LOG_DIR/$f"
+  chmod 644 "$LOG_DIR/$f"
+done
+
+# 6. LaunchDaemon for kanata (root). Kanata is INACTIVE by default:
 # fresh installs get RunAtLoad=false/KeepAlive=false and are left stopped;
 # the menu-bar On toggle enables it on demand. Reinstalls preserve the
 # currently configured profile, port, and enabled state.
-EXIST_CFG=""; EXIST_PORT="10000"; EXIST_ENABLED="off"
-if [ -f "$PLIST_DST" ]; then
-  SAVED="$(python3 - "$PLIST_DST" <<'EOF' || true
-import plistlib, sys
+/usr/bin/python3 - "$PLIST_DST" "$REPO_ROOT/Resources/dev.kanata.gui.kanata.plist.template" \
+  "$KANATA_BIN" "$FIRST_CFG" "$WORK/daemon.plist" <<'EOF'
+import os, plistlib, sys
+dst, template, kanata_bin, first_cfg, out = sys.argv[1:6]
+cfg, port, enabled = first_cfg, '10000', False
 try:
-    with open(sys.argv[1], 'rb') as f:
-        pl = plistlib.load(f)
-    args = pl.get('ProgramArguments', [])
-    cfg, port = '', '10000'
-    for i, a in enumerate(args):
-        if a == '-c' and i + 1 < len(args):
+    with open(dst, 'rb') as f:
+        old = plistlib.load(f)
+    args = old.get('ProgramArguments', [])
+    for i, a in enumerate(args[:-1]):
+        if a == '-c' and os.path.isfile(args[i + 1]):
             cfg = args[i + 1]
-        if a == '--port' and i + 1 < len(args):
+        if a == '--port' and args[i + 1].isdigit():
             port = args[i + 1]
-    print(cfg)
-    print(port)
-    print('on' if pl.get('RunAtLoad') is True else 'off')
-except Exception:
+    enabled = old.get('RunAtLoad') is True
+    print(f'==> keeping existing daemon config: {cfg} (port {port}, {"on" if enabled else "off"})')
+except FileNotFoundError:
     pass
-EOF
-)"
-  EXIST_CFG="$(printf '%s\n' "$SAVED" | sed -n '1p')"
-  P2="$(printf '%s\n' "$SAVED" | sed -n '2p')"
-  P3="$(printf '%s\n' "$SAVED" | sed -n '3p')"
-  [ -n "$P2" ] && EXIST_PORT="$P2"
-  [ -n "$P3" ] && EXIST_ENABLED="$P3"
-fi
-if [ -n "$EXIST_CFG" ] && [ -f "$EXIST_CFG" ]; then
-  CFG="$EXIST_CFG"; PORT="$EXIST_PORT"; ENABLED="$EXIST_ENABLED"
-  echo "==> keeping existing daemon config: $CFG (port $PORT, $ENABLED)"
-else
-  CFG="$FIRST_CFG"; PORT="10000"; ENABLED="off"
-fi
-mkdir -p /Library/Logs/Kanata
-sed -e "s#__KANATA_BIN__#$KANATA_BIN#" \
-    -e "s#__KANATA_CFG__#$CFG#" \
-    -e "s#__KANATA_PORT__#$PORT#" \
-    "$REPO_ROOT/Resources/dev.kanata.gui.kanata.plist.template" > "$PLIST_DST"
-if [ "$ENABLED" = "on" ]; then
-  # Template defaults to off; re-enable when preserving a previously-on setup.
-  python3 - "$PLIST_DST" <<'EOF'
-import plistlib, sys
-p = sys.argv[1]
-with open(p, 'rb') as f:
+except Exception as e:
+    print(f'WARNING: could not read existing daemon plist ({e}); starting fresh')
+with open(out + '.state', 'w') as f:
+    f.write('on' if enabled else 'off')
+with open(template, 'rb') as f:
     pl = plistlib.load(f)
-pl['RunAtLoad'] = True
-pl['KeepAlive'] = True
-with open(p, 'wb') as f:
+pl['ProgramArguments'] = [kanata_bin, '-c', cfg, '--port', port]
+pl['RunAtLoad'] = enabled
+pl['KeepAlive'] = enabled
+with open(out, 'wb') as f:
     plistlib.dump(pl, f)
 EOF
-fi
-chmod 644 "$PLIST_DST"
-chown root:wheel "$PLIST_DST"
-/usr/bin/plutil -lint "$PLIST_DST"
+ENABLED="$(cat "$WORK/daemon.plist.state")"
+/usr/bin/plutil -lint "$WORK/daemon.plist"
+install -m 644 -o root -g wheel "$WORK/daemon.plist" "$PLIST_DST"
 /bin/launchctl bootout "system/$LABEL" 2>/dev/null || true
-/bin/launchctl bootstrap system "$PLIST_DST" || true
 if [ "$ENABLED" = "on" ]; then
-  /bin/launchctl kickstart -k "system/$LABEL" \
-    || echo "WARNING: daemon plist updated but restart failed; reboot or run: sudo launchctl kickstart -k system/$LABEL" >&2
+  /bin/launchctl bootstrap system "$PLIST_DST" \
+    || echo "WARNING: daemon plist updated but start failed; reboot or run: sudo launchctl bootstrap system $PLIST_DST" >&2
   echo "==> kanata daemon enabled (running)"
 else
   echo "==> kanata daemon installed but INACTIVE (flip On in the menu-bar app to start)"
 fi
 
-echo "==> requesting Accessibility + Input Monitoring prompts"
-sudo -u "$CONSOLE_USER" open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" || true
-
-echo "DONE. Next: approve driver extension, grant Input Monitoring + Accessibility to $KANATA_BIN, then flip On in the menu-bar app to start kanata."
+echo "DONE. Next: approve the driver extension, grant Input Monitoring + Accessibility to $KANATA_BIN, then flip On in the menu-bar app."
