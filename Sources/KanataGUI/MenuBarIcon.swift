@@ -31,37 +31,55 @@ enum MenuBarIcon {
         case warning
     }
 
-    /// Template image for `status`, or nil if the SF Symbols glyph cannot be
-    /// resolved (then fall back to a stock symbol name).
-    static func image(for status: KanataStatus) -> NSImage? {
-        let glyph: String
-        let mark: Mark
-        switch status {
-        case .running:
-            glyph = "keyboard.fill"
-            mark = .none
-        case .stopped:
-            glyph = "keyboard"
-            mark = .slash
-        case .error:
-            glyph = "keyboard.fill"
-            mark = .warning
-        case .unknown:
-            glyph = "keyboard"
-            mark = .none
+    /// What the icon shows.
+    enum State {
+        case running, off, problem, pending
+
+        init(status: KanataStatus, hasError: Bool) {
+            if hasError || status.isProblem {
+                self = .problem
+                return
+            }
+            switch status {
+            case .running: self = .running
+            case .stopped, .notInstalled: self = .off
+            case .unknown, .starting: self = .pending
+            case .notResponding, .failing: self = .problem
+            }
         }
-        return image(glyph: glyph, mark: mark)
+
+        var accessibilityLabel: String {
+            switch self {
+            case .running: return "Kanata: running"
+            case .off: return "Kanata: off"
+            case .problem: return "Kanata: needs attention"
+            case .pending: return "Kanata"
+            }
+        }
+    }
+
+    /// Template image for `state`, or nil if the SF Symbols glyph cannot be
+    /// resolved (then fall back to a stock symbol name).
+    static func image(for state: State) -> NSImage? {
+        let image: NSImage?
+        switch state {
+        case .running: image = self.image(glyph: "keyboard.fill", mark: .none)
+        case .off: image = self.image(glyph: "keyboard", mark: .slash)
+        case .problem: image = self.image(glyph: "keyboard.fill", mark: .warning)
+        case .pending: image = self.image(glyph: "keyboard", mark: .none)
+        }
+        image?.accessibilityDescription = state.accessibilityLabel
+        return image
     }
 
     /// Stock SF Symbol to use when `image(for:)` returns nil. Only
     /// `keyboard.fill`/`keyboard` are safe to assume; the old error symbol
     /// `keyboard.badge.exclamationmark` does not exist, so use a triangle.
-    static func fallbackSymbol(for status: KanataStatus) -> String {
-        switch status {
+    static func fallbackSymbol(for state: State) -> String {
+        switch state {
         case .running: return "keyboard.fill"
-        case .stopped: return "keyboard"
-        case .error: return "exclamationmark.triangle.fill"
-        case .unknown: return "keyboard"
+        case .off, .pending: return "keyboard"
+        case .problem: return "exclamationmark.triangle.fill"
         }
     }
 
@@ -139,13 +157,17 @@ enum MenuBarIcon {
 /// The menu-bar icon itself: the composed template image for the current
 /// daemon status, with a stock-symbol fallback.
 struct MenuBarIconView: View {
-    @ObservedObject var service: KanataService
+    let model: AppModel
 
     var body: some View {
-        if let image = MenuBarIcon.image(for: service.status) {
-            Image(nsImage: image)
-        } else {
-            Image(systemName: MenuBarIcon.fallbackSymbol(for: service.status))
+        let state = MenuBarIcon.State(status: model.status, hasError: model.lastError != nil)
+        Group {
+            if let image = MenuBarIcon.image(for: state) {
+                Image(nsImage: image)
+            } else {
+                Image(systemName: MenuBarIcon.fallbackSymbol(for: state))
+            }
         }
+        .accessibilityLabel(state.accessibilityLabel)
     }
 }

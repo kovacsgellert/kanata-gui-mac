@@ -1,224 +1,251 @@
+import AppKit
 import SwiftUI
 
-struct InstallerWizardView: View {
-    @StateObject private var installer = PrivilegedInstaller()
-    @State private var kanataVersion = "v1.12.0"
-    @State private var driverVersion = "v6.2.0"
-    @State private var checks: [(name: String, ok: Bool, hint: String)] = PrivilegedInstaller.preflight()
-
-    /// Explicit manual steps (Apple-mandated, per kanata's docs/setup-macos.md).
-    /// Nothing here is granted to Karabiner: the driver is approved via its
-    /// Driver Extension entry, while BOTH privacy grants go to the kanata
-    /// binary itself.
-    private var manualStepsHint: String {
-        let bin = PrivilegedInstaller.locateKanata() ?? "/usr/local/bin/kanata"
-        return """
-        Manual steps Apple does not allow automating (one time):
-        1. Driver: System Settings → General → Login Items & Extensions → Driver Extensions → enable org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (reboot if asked).
-        2. Input Monitoring: System Settings → Privacy & Security → Input Monitoring → + → add \(bin) (press ⇧⌘G in the picker to paste the path).
-        3. Accessibility: same pane → Accessibility → add \(bin) (or run `\(bin) --macos-request-permissions`).
-
-        Re-installing or upgrading kanata (incl. `brew upgrade kanata`) replaces the binary and can silently invalidate steps 2–3 — toggle them off/on again if keys stop responding.
-        """
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Text("kanata-gui-mac setup").font(.title2).bold()
-                Text("Installs kanata + Karabiner driver + root LaunchDaemon (inactive by default — flip On in the menu to start kanata) so the menu-bar app starts at login with no password prompt afterwards. Admin password is asked exactly once.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Status") {
-                ForEach(checks.indices, id: \.self) { i in
-                    HStack {
-                        Image(systemName: checks[i].ok ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(checks[i].ok ? .green : .secondary)
-                        VStack(alignment: .leading) {
-                            Text(checks[i].name).font(.body)
-                            Text(checks[i].hint).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-
-            Section("Versions") {
-                LabeledContent("kanata version") {
-                    TextField("", text: $kanataVersion, prompt: Text("v1.12.0"))
-                        .labelsHidden()
-                        .frame(width: 110)
-                        .multilineTextAlignment(.trailing)
-                }
-                LabeledContent("driver version") {
-                    TextField("", text: $driverVersion, prompt: Text("v6.2.0"))
-                        .labelsHidden()
-                        .frame(width: 110)
-                        .multilineTextAlignment(.trailing)
-                }
-                Button("Re-check") { checks = PrivilegedInstaller.preflight() }
-            }
-
-            Section {
-                Button(installer.isRunning ? "Installing…" : "Install everything (asks admin password once)") {
-                    installer.runInstaller(kanataVersion: kanataVersion, driverVersion: driverVersion)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(installer.isRunning)
-
-                ScrollView { Text(installer.log).font(.system(.caption, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(minHeight: 120)
-                    .border(Color.secondary.opacity(0.3))
-
-                Text(manualStepsHint)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
 struct SettingsView: View {
-    @ObservedObject var store: ProfileStore
-    @ObservedObject var service: KanataService
-    @ObservedObject var settings: AppSettings
-    @State private var showingImporter = false
-    @State private var importError: String?
-    @State private var loginError: String?
+    @Bindable var model: AppModel
 
     var body: some View {
-        TabView {
-            generalTab.tabItem { Label("General", systemImage: "gearshape") }
-            profilesTab.tabItem { Label("Profiles", systemImage: "keyboard") }
-            InstallerWizardView().tabItem { Label("Setup", systemImage: "wrench") }
+        TabView(selection: $model.settingsTab) {
+            GeneralTab(model: model)
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
+            ProfilesTab(model: model)
+                .tabItem { Label("Profiles", systemImage: "keyboard") }
+                .tag(SettingsTab.profiles)
+            SetupView(model: model)
+                .tabItem { Label("Setup", systemImage: "wrench.and.screwdriver") }
+                .tag(SettingsTab.setup)
         }
-        .padding(16).frame(width: 600, height: 480)
+        .frame(width: 620, height: 520)
         // Belt and braces for the menu-bar panel's "Settings…": the window is
         // created asynchronously after `openSettings()`, so the activation done
         // there can land before it exists. Doing it again now that the window is
         // on screen is what actually lifts it above other apps.
         .onAppear { SettingsWindowPresenter.present() }
     }
+}
 
-    private var generalTab: some View {
+private struct GeneralTab: View {
+    let model: AppModel
+
+    var body: some View {
         Form {
-            Section("Login") {
-                Toggle("Start KanataGUI at login", isOn: Binding(
-                    get: { settings.startAtLogin },
-                    set: { v in
-                        settings.startAtLogin = v
-                        if let err = LoginItemManager.setRegistered(v) {
-                            loginError = err.localizedDescription
-                        } else {
-                            loginError = nil
-                        }
-                    }
-                ))
-                .toggleStyle(.switch)
-                if let err = loginError {
-                    Text("Login item failed: \(err)").font(.caption).foregroundStyle(.red)
-                        .help("Registering a login item requires a bundled .app (it no-ops under `swift run`).")
-                } else {
-                    Text(LoginItemManager.isRegistered ? "Login item: enabled" : "Login item: disabled")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            if model.lastError != nil {
+                Section { ErrorBanner(model: model) }
             }
 
             Section("Kanata") {
-                Toggle("Kanata", isOn: service.enabledBinding(store: store, settings: settings))
-                    .toggleStyle(.switch)
-                Text("Current state: \(service.isRunning ? "on" : "off")\(store.activeProfileName.map { " (\($0))" } ?? "")")
-                    .font(.callout)
-                Text("Kanata starts off by default. Flip this On to activate it on demand with the selected profile (same switch as at the top of the menu-bar dropdown). Turning it Off stops the root daemon and it stays off across reboots until you turn it On again.")
-                    .font(.callout).foregroundStyle(.secondary)
+                Toggle(isOn: Binding(
+                    get: { model.isEnabled },
+                    set: { on in Task { await model.setEnabled(on) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Enable kanata")
+                        StatusLine(model: model)
+                    }
+                }
+                .toggleStyle(.switch)
+                .disabled(!model.isInstalled || model.isBusy)
+
+                if model.status == .notInstalled {
+                    Button("Open Setup") { model.settingsTab = .setup }
+                } else if model.status.isProblem {
+                    HStack {
+                        Button("Show Log") { model.openLogs() }
+                        Button("Check Setup") { model.settingsTab = .setup }
+                    }
+                }
+                Text("While on, kanata starts with your Mac, before anyone logs in. Turning it off keeps it off across restarts.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section {
-                Button("Quit KanataGUI") { NSApplication.shared.terminate(nil) }
+            if model.binaryIsUnsafe, let path = model.config?.binaryPath {
+                Section {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("kanata runs as root from \(path.abbreviatingHome), which apps running under your account can replace.")
+                            Text("Run Install in Setup to switch to a root-owned copy. You will need to grant Input Monitoring and Accessibility to the new copy once.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "lock.trianglebadge.exclamationmark").foregroundStyle(.orange)
+                    }
+                    Button("Open Setup") { model.settingsTab = .setup }
+                }
+            }
+
+            Section("Login") {
+                Toggle("Start KanataGUI at login", isOn: Binding(
+                    get: { model.loginItem.isOn },
+                    set: { model.loginItem.set($0) }
+                ))
+                .toggleStyle(.switch)
+                if model.loginItem.needsApproval {
+                    HStack {
+                        Text("Waiting for your approval in System Settings → Login Items.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Login Items") { model.loginItem.openSystemSettings() }
+                    }
+                }
+                if let error = model.loginItem.error {
+                    Text("Could not change the login item: \(error)")
+                        .font(.caption).foregroundStyle(.red)
+                }
             }
         }
         .formStyle(.grouped)
+        .onAppear { model.loginItem.refresh() }
     }
+}
 
-    private var profilesTab: some View {
+private struct ProfilesTab: View {
+    let model: AppModel
+
+    private var store: ProfileStore { model.profiles }
+
+    var body: some View {
         Form {
-            Section {
-                Text("Profiles auto-detected from $XDG_CONFIG_HOME/kanata or ~/.config/kanata, plus files imported below. Selecting one rewrites the root daemon and restarts kanata.")
-                    .font(.callout).foregroundStyle(.secondary)
+            if model.lastError != nil {
+                Section { ErrorBanner(model: model) }
             }
 
             Section {
                 if store.profiles.isEmpty {
-                    Text("No .kbd profiles found — import one below.")
+                    Text("No profiles yet. Add .kbd files or a folder below, or put them in ~/.config/kanata.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                ForEach(store.profiles) { p in
-                    HStack {
-                        Button {
-                            store.activeProfileName = p.name; store.save()
-                            _ = service.switchTo(profile: p)
-                        } label: {
-                            HStack {
-                                Text(p.name)
-                                if p.source == .autoDetected {
-                                    Text("auto").font(.caption).foregroundStyle(.secondary)
-                                        .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(Color.secondary.opacity(0.15)).cornerRadius(4)
-                                        .help(p.configPath)
-                                }
-                                Spacer()
-                                Text(p.configPath).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                if p.name == store.activeProfileName { Image(systemName: "checkmark") }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            store.removeProfile(p)
-                        } label: {
-                            Image(systemName: "trash")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Remove from KanataGUI (file is kept)")
-                    }
-                    .contextMenu {
-                        Button("Remove from KanataGUI", role: .destructive) {
-                            store.removeProfile(p)
-                        }
-                    }
+                ForEach(store.profiles) { profile in
+                    ProfileRow(model: model, profile: profile)
                 }
             } header: {
                 Text("Profiles")
             } footer: {
-                Text("Removing a profile only hides it in KanataGUI — the file stays on disk. Import it again to restore it.")
+                Text("Click a profile to switch to it. Files are used where they are, so edits and `include` paths keep working; use Reload Config in the menu after editing.")
+            }
+
+            if !store.hiddenProfiles.isEmpty {
+                Section("Hidden") {
+                    ForEach(store.hiddenProfiles) { profile in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(profile.displayName)
+                                Text(profile.path.abbreviatingHome)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("Show") { store.unhide(profile) }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                ForEach(store.defaultFolders, id: \.path) { folder in
+                    LabeledContent(folder.path.abbreviatingHome) {
+                        Text("default").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(store.extraFolders, id: \.self) { path in
+                    LabeledContent(path.abbreviatingHome) {
+                        Button {
+                            store.removeFolder(path)
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove folder \(path)")
+                    }
+                }
+            } header: {
+                Text("Folders")
+            } footer: {
+                Text(".kbd files directly in these folders, or one level below, show up automatically.")
             }
 
             Section {
                 HStack {
-                    Button("Import .kbd…") { showingImporter = true }
+                    Button("Add Files…") { pickFiles() }
+                    Button("Add Folder…") { pickFolder() }
+                    Spacer()
                     Button("Rescan") { store.rescan() }
-                        .help("Re-scan ~/.config/kanata (or $XDG_CONFIG_HOME/kanata) for new .kbd files")
-                    if let err = importError { Text(err).foregroundStyle(.red).font(.caption) }
                 }
             }
         }
         .formStyle(.grouped)
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.init(filenameExtension: "kbd") ?? .plainText]) { result in
-            switch result {
-            case .success(let url):
-                do {
-                    _ = url.startAccessingSecurityScopedResource()
-                    try store.importProfile(from: url)
-                    url.stopAccessingSecurityScopedResource()
-                } catch {
-                    importError = error.localizedDescription
+        .onAppear { store.rescan() }
+    }
+
+    private func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.init(filenameExtension: "kbd") ?? .plainText]
+        panel.prompt = "Add"
+        if panel.runModal() == .OK { store.addFiles(panel.urls) }
+    }
+
+    private func pickFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Add Folder"
+        if panel.runModal() == .OK, let url = panel.url { store.addFolder(url) }
+    }
+}
+
+private struct ProfileRow: View {
+    let model: AppModel
+    let profile: KanataProfile
+
+    private var isActive: Bool {
+        profile.id == (model.activeProfile ?? model.profiles.selectedProfile)?.id
+    }
+
+    var body: some View {
+        HStack {
+            Button {
+                Task { await model.select(profile) }
+            } label: {
+                HStack {
+                    Image(systemName: "checkmark")
+                        .opacity(isActive ? 1 : 0)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(profile.displayName)
+                        Text(profile.path.abbreviatingHome)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
                 }
-            case .failure(let e):
-                importError = e.localizedDescription
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(model.isBusy)
+            .accessibilityAddTraits(isActive ? .isSelected : [])
+
+            Menu {
+                actions
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Actions for \(profile.displayName)")
+        }
+        .contextMenu { actions }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button("Edit") { model.edit(profile) }
+        Button("Show in Finder") { model.reveal(profile) }
+        Divider()
+        Button(profile.source == .added ? "Remove from List" : "Hide") {
+            model.profiles.remove(profile)
         }
     }
 }

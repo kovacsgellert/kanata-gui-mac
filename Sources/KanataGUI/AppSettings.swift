@@ -1,70 +1,66 @@
 import Foundation
+import Observation
 import ServiceManagement
 
-/// Persisted UI-level preferences.
-/// - `startAtLogin`: menubar app registers as a login item (default true).
-/// - `kanataEnabled`: whether kanata daemon should be running (default false,
-///   i.e. kanata is inactive until the user flips the On/Off toggle).
+/// "Start KanataGUI at login", backed by SMAppService.
+///
+/// The system's login-item state is the source of truth, so turning it off in
+/// System Settings → Login Items sticks. The app registers itself once, on the
+/// very first launch; it never re-registers behind the user's back.
 @MainActor
-final class AppSettings: ObservableObject {
-    @Published var startAtLogin: Bool = true {
-        didSet { save() }
-    }
-    @Published var kanataEnabled: Bool = false {
-        didSet { save() }
+@Observable
+final class LoginItem {
+    private(set) var status: SMAppService.Status = SMAppService.mainApp.status
+    private(set) var error: String?
+
+    /// On, or registered and waiting for the user's approval.
+    var isOn: Bool { status == .enabled || status == .requiresApproval }
+    var needsApproval: Bool { status == .requiresApproval }
+
+    func refresh() {
+        status = SMAppService.mainApp.status
     }
 
-    private struct Stored: Codable {
-        var startAtLogin: Bool?
-        var kanataEnabled: Bool?
-    }
-
-    init() {
-        if let data = try? Data(contentsOf: KanataConstants.settingsFile),
-           let s = try? JSONDecoder().decode(Stored.self, from: data)
-        {
-            // Absent keys keep the defaults above (login=true, enabled=false).
-            if let v = s.startAtLogin { startAtLogin = v }
-            if let v = s.kanataEnabled { kanataEnabled = v }
-        }
-    }
-
-    func save() {
-        try? FileManager.default.createDirectory(
-            at: KanataConstants.appSupportDir, withIntermediateDirectories: true)
-        let s = Stored(startAtLogin: startAtLogin, kanataEnabled: kanataEnabled)
-        try? JSONEncoder().encode(s).write(to: KanataConstants.settingsFile)
-    }
-}
-
-/// Thin wrapper around SMAppService for "start menubar app at login".
-/// No-ops gracefully when not running from an app bundle (e.g. `swift run`).
-enum LoginItemManager {
-    static var isRegistered: Bool {
-        SMAppService.mainApp.status == .enabled
-    }
-
-    @discardableResult
-    static func setRegistered(_ enabled: Bool) -> Error? {
+    func set(_ on: Bool) {
         do {
-            if enabled {
+            if on {
                 try SMAppService.mainApp.register()
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            return nil
+            error = nil
         } catch {
-            return error
+            // Registering needs a bundled .app; it fails under `swift run`.
+            self.error = error.localizedDescription
         }
+        refresh()
     }
 
-    /// Best-effort enforcement of the stored preference. Called on app launch.
-    /// Returns an error only for logging; the Settings tab surfaces it.
-    @discardableResult
-    static func sync(startAtLogin: Bool) -> Error? {
-        let currently = isRegistered
-        // Avoid spurious register/unregister calls (which can prompt).
-        if startAtLogin == currently { return nil }
-        return setRegistered(startAtLogin)
+    func openSystemSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    /// Registers the login item on first launch only.
+    func registerOnFirstLaunch() {
+        let file = KanataConstants.settingsFile
+        struct Stored: Codable {
+            var didRegisterLoginItem: Bool?
+            /// Written by versions up to 0.1.4, which registered on every launch.
+            var startAtLogin: Bool?
+        }
+        let stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        // Existing users already went through this; leave their setting alone.
+        guard stored?.didRegisterLoginItem != true, stored?.startAtLogin == nil else {
+            if stored?.didRegisterLoginItem != true { markDone(file) }
+            return
+        }
+        if status != .enabled { set(true) }
+        markDone(file)
+    }
+
+    private func markDone(_ file: URL) {
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(["didRegisterLoginItem": true]).write(to: file, options: .atomic)
     }
 }

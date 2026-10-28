@@ -1,112 +1,129 @@
 import SwiftUI
 
-/// Control-Center-style panel (like the Wi-Fi dropdown): real switch at the
-/// top, profile list, footer actions. Shown via `.menuBarExtraStyle(.window)`,
-/// which is what allows an actual Toggle switch — menu-style extras only
-/// render checkmarks.
+/// Control-Center-style panel (like the Wi-Fi dropdown): real switch and
+/// status at the top, profile list, footer actions. Shown via
+/// `.menuBarExtraStyle(.window)`, which is what allows an actual Toggle
+/// switch — menu-style extras only render checkmarks.
 struct MenuBarView: View {
-    @ObservedObject var store: ProfileStore
-    @ObservedObject var service: KanataService
-    @ObservedObject var settings: AppSettings
+    let model: AppModel
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Kanata").font(.headline)
-                Spacer()
-                Toggle("", isOn: service.enabledBinding(store: store, settings: settings))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .disabled(toggleDisabled)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            ErrorBanner(model: model)
+
             Divider()
 
-            Text("Profiles")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if store.profiles.isEmpty {
-                Text("No .kbd profiles found — add some to ~/.config/kanata or import via Settings.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(store.profiles) { profile in
+            if model.status == .notInstalled {
                 Button {
-                    store.activeProfileName = profile.name
-                    store.save()
-                    // Preserve on/off state: picking a profile while Off only
-                    // changes the selection; while On it switches live.
-                    let ok = service.switchTo(profile: profile)
-                    if ok, service.isRunning {
-                        settings.kanataEnabled = true
-                    }
+                    showSettings(.setup)
+                } label: {
+                    Label("Set Up kanata…", systemImage: "wrench.and.screwdriver")
+                }
+                .buttonStyle(MenuRowButtonStyle())
+            } else {
+                profileList
+            }
+
+            Divider()
+
+            VStack(spacing: 0) {
+                if model.isInstalled {
+                    Button("Reload Config") { Task { await model.reload() } }
+                        .disabled(!model.isEnabled || model.isBusy)
+                        .help("Restart kanata so it picks up changes to the profile file")
+                    Button("Show Log") { model.openLogs() }
+                }
+                Button("Settings…") { showSettings(nil) }
+                Button {
+                    NSApplication.shared.terminate(nil)
                 } label: {
                     HStack {
-                        if profile.name == store.activeProfileName {
-                            Image(systemName: "checkmark")
-                        } else {
-                            Image(systemName: "checkmark").opacity(0)
-                        }
-                        Text(profile.name)
+                        Text("Quit KanataGUI")
                         Spacer()
+                        Text("⌘Q").foregroundStyle(.secondary)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, 2)
+                .keyboardShortcut("q", modifiers: .command)
             }
-
-            Divider()
-
-            Button("Refresh status") { service.refresh() }
-                .buttonStyle(.plain)
-            // Not `SettingsLink`: opening Settings from a menu-bar agent leaves
-            // the app inactive, which parks the window behind other apps with no
-            // way to bring it forward. `openSettings()` lets us activate the app
-            // in the same breath (see SettingsWindowPresenter).
-            Button {
-                openSettings()
-                SettingsWindowPresenter.present()
-            } label: {
-                Text("Settings…")
-            }
-            .buttonStyle(.plain)
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                HStack {
-                    Text("Quit")
-                    Spacer()
-                    Text("⌘Q")
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("q", modifiers: .command)
-
-            if let err = service.lastError, !err.isEmpty {
-                Text(err).font(.caption).foregroundStyle(.red).lineLimit(5)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .buttonStyle(MenuRowButtonStyle())
         }
-        .padding(14)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 12)
         .frame(width: 300)
-        .onAppear {
-            // Pick up .kbd files added or removed while the app was running.
-            store.rescan()
-            // Re-check the daemon: it may have been restarted, crashed or been
-            // switched off since the launch-time check.
-            service.refresh()
-            // Daemon state is source of truth; reflect it in the toggle.
-            settings.kanataEnabled = service.isRunning
+        .task {
+            // Pick up .kbd files added or removed while the app was running, and
+            // re-check the daemon: it may have crashed or been switched since.
+            model.profiles.rescan()
+            await model.refresh()
         }
     }
 
-    // MARK: - Toggle
+    private var header: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Kanata").font(.headline)
+                StatusLine(model: model)
+            }
+            Spacer()
+            if model.isBusy {
+                ProgressView().controlSize(.small)
+            }
+            Toggle("Kanata", isOn: Binding(
+                get: { model.isEnabled },
+                set: { on in Task { await model.setEnabled(on) } }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .disabled(!model.isInstalled || model.isBusy)
+            .accessibilityLabel("Kanata")
+        }
+        .padding(.horizontal, 8)
+    }
 
-    private var toggleDisabled: Bool {
-        if case .unknown = service.status { return true }
-        return false
+    @ViewBuilder
+    private var profileList: some View {
+        Text("Profiles")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+        if model.profiles.profiles.isEmpty {
+            Text("No .kbd profiles yet.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+            Button("Add Profiles…") { showSettings(.profiles) }
+                .buttonStyle(MenuRowButtonStyle())
+        }
+        VStack(spacing: 0) {
+            ForEach(model.profiles.profiles) { profile in
+                let selected = profile.id == (model.activeProfile ?? model.profiles.selectedProfile)?.id
+                Button {
+                    Task { await model.select(profile) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark")
+                            .opacity(selected ? 1 : 0)
+                            .accessibilityHidden(true)
+                        Text(profile.displayName).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .disabled(model.isBusy)
+                .help(profile.path.abbreviatingHome)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .buttonStyle(MenuRowButtonStyle())
+    }
+
+    /// Not `SettingsLink`: opening Settings from a menu-bar agent leaves the
+    /// app inactive, which parks the window behind other apps with no way to
+    /// bring it forward. `openSettings()` lets us activate the app in the same
+    /// breath (see SettingsWindowPresenter).
+    private func showSettings(_ tab: SettingsTab?) {
+        if let tab { model.settingsTab = tab }
+        openSettings()
+        SettingsWindowPresenter.present()
     }
 }
