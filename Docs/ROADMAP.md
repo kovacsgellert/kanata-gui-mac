@@ -1,13 +1,19 @@
 # Roadmap
 
-Checked against 0.1.0. Ordered roughly by value, not promised.
+Checked against 0.2.0. Ordered roughly by value, not promised.
 
 ## Layer status in the menu icon
 
 kanata publishes layer changes over its TCP feed (`--port 10000`; subscribe to
-`{"LayerChange":…}`). The daemon already passes `--port` through on every
-profile switch, but the app never connects. Goal: per-layer menu-bar icon.
-Needs a small TCP client with reconnect handling.
+`{"LayerChange":…}`). The app already connects to the port to check that
+kanata is alive, but does not read from it. Goal: per-layer menu-bar icon.
+Needs a small streaming TCP client with reconnect handling.
+
+## kanata ≥ 1.13 / driver v8
+
+The installer defaults to kanata v1.12.0 + driver v6.2.0, the newest stable
+pair. Once kanata 1.13 is stable, verify it with driver v8.x and make that
+the default (Settings → Setup → Custom versions already accepts the pair).
 
 ## Signed + notarized distribution
 

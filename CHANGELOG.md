@@ -1,5 +1,65 @@
 # Changelog
 
+## Unreleased
+
+Security
+- kanata runs as root, so the daemon now runs a root-owned copy in
+  `/usr/local/libexec/kanata-gui/` instead of Homebrew's kanata, which any
+  process running as you could replace. Existing setups keep working; run
+  Install in Settings → Setup once to switch, then grant Input Monitoring and
+  Accessibility to the new copy. Settings flags setups that still need it
+- The sudoers rule is down to one line (the switch script): status checks need
+  no privileges, and the launchctl rules were unused
+- The switch script rejects relative config paths and invalid ports
+- The installer's arguments are quoted, so paths with spaces work and the
+  version fields cannot inject shell commands
+
+Status
+- Status line in the menu and Settings: running (with the profile), starting,
+  not responding, keeps stopping (with the exit code and the last log lines),
+  off, or setup required. kanata stuck in a restart loop, e.g. after losing
+  its permissions, no longer shows as running
+- The switch follows the daemon's real on/off state; a spinner shows while a
+  switch or restart runs, and the app no longer freezes during it
+- The menu-bar icon re-checks every 30 seconds and shows a warning when
+  kanata needs attention
+- New Reload Config and Show Log items in the menu; kanata's logs are kept
+  readable and rotated
+
+Profiles
+- Added files are used where they are instead of being copied, so `include`
+  paths and edits keep working. Add several at once, or whole folders
+- Profiles are identified by path: files with the same name are all listed
+- Hidden profiles are listed in Settings with a Show button
+- Edit and Show in Finder actions for each profile
+- Fix: a failed switch no longer moves the checkmark to the broken profile
+- Fix: hiding an imported profile also hid a profile of the same name in
+  ~/.config/kanata
+- Fix: re-importing a file from the app's own profiles folder deleted it
+- Errors show in Settings too, and can be dismissed
+
+Setup
+- First run: the menu offers Set Up kanata… instead of a switch that cannot work
+- Live installer output; checks re-run when it finishes
+- New checks: the driver extension is enabled, kanata's actual version
+  matches the driver, the installed setup is current
+- Buttons for the Input Monitoring, Accessibility and Driver Extensions panes,
+  and to copy or reveal the kanata binary
+- Version fields moved under Custom versions, with validation
+- Uninstall… removes the daemon, sudoers rule, helper and logs
+- The installer no longer installs Homebrew, or a second kanata via
+  `brew install`; it copies a matching Homebrew kanata or downloads the release
+- The starter profile is only added when you have no .kbd files at all
+
+Other
+- Start at login follows System Settings: the app registers itself once on
+  first launch and no longer re-registers on every launch; approval-pending
+  state is shown
+- VoiceOver labels for the menu-bar icon, the switch and selected profiles
+- Tests (Swift Testing) and a CI workflow; release notes come from this
+  changelog
+- README no longer claims Intel support for the release builds (arm64 only)
+
 ## 0.1.4
 
 - Settings opens in front of other windows instead of getting lost behind

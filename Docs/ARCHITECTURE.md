@@ -11,25 +11,57 @@ user-space tray app therefore cannot own the kanata process.
 ## Chosen design: LaunchDaemon + narrow sudoers
 
 ```
-┌─ Menu-bar app (user, SwiftUI MenuBarExtra) ─────────────┐
-│ profiles/*.kbd │ kanata --check │ sudo -n launchctl ... │
-└───────────────┬─────────────────────────────────────────┘
-                │ sudoers: /etc/sudoers.d/kanata-gui (NOPASSWD, 5 lines)
-┌───────────────▼─────────────────────────────────────────┐
-│ LaunchDaemon system/dev.kanata.gui.kanata (root)        │
-│ /usr/local/bin/kanata -c <active.kbd> --port 10000      │
-│ RunAtLoad + KeepAlive → starts at boot, no password     │
-└───────────────┬─────────────────────────────────────────┘
+┌─ Menu-bar app (user, SwiftUI MenuBarExtra) ──────────────────┐
+│ *.kbd profiles │ kanata --check │ sudo -n switch-profile.sh  │
+└───────────────┬──────────────────────────────────────────────┘
+                │ sudoers: /etc/sudoers.d/kanata-gui (NOPASSWD, 1 rule)
+┌───────────────▼──────────────────────────────────────────────┐
+│ LaunchDaemon system/dev.kanata.gui.kanata (root)             │
+│ /usr/local/libexec/kanata-gui/kanata -c <cfg> --port 10000   │
+│ RunAtLoad + KeepAlive while On → starts at boot, no password │
+└───────────────┬──────────────────────────────────────────────┘
                 │ grabs keyboard via
-┌───────────────▼─────────────────────────────────────────┐
-│ Karabiner-DriverKit-VirtualHIDDevice v8.0.0 (DriverKit) │
-│ daemon: org.pqrs.Karabiner-VirtualHIDDevice-Daemon      │
-└─────────────────────────────────────────────────────────┘
+┌───────────────▼──────────────────────────────────────────────┐
+│ Karabiner-DriverKit-VirtualHIDDevice v6.2.0 (DriverKit)      │
+│ daemon: org.pqrs.Karabiner-VirtualHIDDevice-Daemon           │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 Profile switch = `kanata --check` (user) → privileged `switch-profile.sh` rewrites the daemon
-plist `ProgramArguments` atomically (plistlib, `mktemp` + `mv`, `root:wheel`) → `launchctl
-kickstart -k`. Start/stop = `launchctl kickstart/bootout` via the same sudoers grant.
+plist (`ProgramArguments`, `RunAtLoad`/`KeepAlive`) atomically (plistlib, `mktemp` + `mv`,
+`root:wheel`) → `launchctl bootout` + `bootstrap`, which re-reads the plist (`kickstart -k` would
+restart with the old arguments). On/Off use the same script (`--enable` / `--disable`).
+
+## Status
+
+Reading state needs no privileges, so the only sudoers rule is the switch script:
+
+- The daemon plist (world-readable) says which binary and config kanata runs with and whether it
+  is enabled. It is the source of truth for the active profile and the On/Off switch.
+- `launchctl print system/dev.kanata.gui.kanata` (works as any user) says whether launchd has it
+  running, how often it ran and its last exit code.
+- A TCP connect to kanata's `--port` confirms kanata itself is up. launchd reporting "running"
+  is not enough: with `KeepAlive`, kanata failing on missing permissions or an inactive driver
+  shows up as a restart loop.
+
+The app combines these into running / starting / not responding / keeps stopping / off / setup
+required, and shows the tail of `/Library/Logs/Kanata/kanata.err.log` for the problem states.
+`switch-profile.sh` keeps the logs world-readable and rotates them (1 MB) while kanata is stopped.
+
+## Security notes
+
+- kanata runs as root, so the daemon only ever runs a root-owned binary in a root-owned folder
+  (`/usr/local/libexec/kanata-gui/kanata`). Homebrew's `/opt/homebrew/bin/kanata` is owned by the
+  user: running it as root would let any process running as the user replace it and get root.
+  The app flags daemons set up by older versions that still do this.
+- The sudoers rule only allows `/bin/sh /usr/local/libexec/kanata-gui/switch-profile.sh *`. The
+  script and its folder are root-owned, and it rejects relative config paths and non-numeric
+  ports.
+- The installer runs through `osascript … with administrator privileges`; every argument is
+  passed via `quoted form of`, and its output goes to `/var/log/kanata-gui-setup.log` (a
+  root-only folder, so nothing can plant a symlink there) for the app to follow.
+- kanata reads configs from the user's folders. The installer uses kanata's release binary
+  without the `cmd` feature, so a config cannot run commands as root.
 
 ## Alternatives considered
 
@@ -37,20 +69,22 @@ kickstart -k`. Start/stop = `launchctl kickstart/bootout` via the same sudoers g
   `Library/PrivilegedHelperTools`, code-signed, XPC). Most correct long-term, but needs a
   Developer ID + signing setup. Migrate here once the app is signed for distribution.
 - **sudoers + Login Item running `sudo -n kanata`**: simpler, but no `KeepAlive`, dies with the
-  login session, and needs a user LaunchAgent instead of a system daemon. Kept as fallback.
+  login session, and needs a user LaunchAgent instead of a system daemon.
 
 ## Permissions checklist (manual, Apple-mandated)
 
 Per kanata's `docs/setup-macos.md`: nothing in Privacy & Security is granted
 to Karabiner — the driver is approved via its Driver Extension entry, while
 BOTH privacy grants go to the kanata binary itself (at its exact path,
-e.g. `/opt/homebrew/bin/kanata` for Homebrew installs):
+`/usr/local/libexec/kanata-gui/kanata`). The Setup tab links to each pane:
 
 1. Driver extension: System Settings → General → Login Items & Extensions → Driver Extensions →
    enable `org.pqrs.Karabiner-DriverKit-VirtualHIDDevice` (reboot if toggled after `deactivate`).
-2. Input Monitoring: add the kanata binary (`+`, press ⇧⌘G to paste a Homebrew path).
-3. Accessibility: add the kanata binary (or run `kanata --macos-request-permissions` to prompt).
-4. Reinstalling/upgrading kanata in place (incl. `brew upgrade kanata`) can invalidate TCC entries — toggle off/on again.
+2. Input Monitoring: add the kanata binary (`+`, press ⇧⌘G to paste its path).
+3. Accessibility: add the kanata binary (the installer runs `kanata --macos-request-permissions`
+   after installing a new copy, which adds it to both lists).
+4. Replacing the binary (a different version via Install) invalidates the grants — toggle them
+   off/on again. `brew upgrade kanata` no longer affects the daemon.
 
 ## Version pairing
 
