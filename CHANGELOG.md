@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 Security
 - kanata runs as root, so the daemon now runs a root-owned copy in
