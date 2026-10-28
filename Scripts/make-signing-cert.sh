@@ -4,7 +4,7 @@
 # Accessibility) across updates; ad-hoc signatures change with every build.
 # App-neutral: one certificate is shared by all of the author's Mac apps,
 # since grants are keyed on bundle id + certificate.
-# Usage: [CN="Name Code Signing"] ./scripts/make-signing-cert.sh [out-dir]   (default ~/.codesign)
+# Usage: [CN="Name Code Signing"] ./Scripts/make-signing-cert.sh [out-dir]   (default ~/.codesign)
 # Writes signing.p12 + its password; back both up. Losing them means a new
 # certificate, and every user of every app has to re-grant permissions once.
 set -euo pipefail

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compose GH release notes from CHANGELOG.md.
-# Usage: scripts/release-notes.sh <tag>
+# Usage: Scripts/release-notes.sh <tag>
 #   prerelease tag (contains "-"): that version's section only
 #   final tag: that section plus all prerelease sections of the same
 #   version (everything since the previous non-prerelease).

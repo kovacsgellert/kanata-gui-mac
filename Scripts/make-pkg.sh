@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build an installer .pkg that puts KanataGUI.app into /Applications.
 # Installer itself is unsigned (no paid Developer ID); see README for first launch.
-# Usage: [VERSION=0.1.0] ./scripts/make-pkg.sh   (run package-app.sh first)
+# Usage: [VERSION=0.1.0] ./Scripts/make-pkg.sh   (run package-app.sh first)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || echo 0.0.0-dev)}"
@@ -9,7 +9,7 @@ OUT="${OUT:-$ROOT/dist}"
 APP="$OUT/KanataGUI.app"
 PKG="$OUT/kanata-gui-$VERSION-macos-arm64.pkg"
 
-test -d "$APP" || { echo "ERROR: $APP not found, run scripts/package-app.sh first" >&2; exit 1; }
+test -d "$APP" || { echo "ERROR: $APP not found, run Scripts/package-app.sh first" >&2; exit 1; }
 rm -f "$PKG"
 # Stage as root-relative payload (needs --root for --component-plist).
 STAGE="$OUT/pkg-root"

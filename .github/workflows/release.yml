@@ -23,8 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build (release)
-        run: swift build -c release --product KanataGUI
+      - name: Test
+        run: ./Scripts/test.sh
 
       - name: Package .app + DMG + PKG
         env:
@@ -42,9 +42,9 @@ jobs:
             echo "::error::SIGNING_P12_BASE64 secret is not set; refusing to publish an ad-hoc signed release"
             exit 1
           fi
-          VERSION="${{ github.ref_name }}" ./scripts/package-app.sh
-          ./scripts/make-dmg.sh
-          VERSION="${{ github.ref_name }}" ./scripts/make-pkg.sh
+          VERSION="${{ github.ref_name }}" ./Scripts/package-app.sh
+          VERSION="${{ github.ref_name }}" ./Scripts/make-dmg.sh
+          VERSION="${{ github.ref_name }}" ./Scripts/make-pkg.sh
           cp README.md LICENSE dist/
 
       - name: Publish GitHub Release
@@ -52,12 +52,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Tags with a hyphen suffix (e.g. 0.1.0-alpha1) become prereleases.
-          FLAGS="--generate-notes"
-          case "${{ github.ref_name }}" in *-*) FLAGS="$FLAGS --prerelease";; esac
+          # Notes come from CHANGELOG.md; tags with a hyphen suffix (e.g.
+          # 0.1.0-alpha1) become prereleases.
+          ./Scripts/release-notes.sh "${{ github.ref_name }}" | tail -n +3 > "$RUNNER_TEMP/notes.md"
+          FLAGS=""
+          case "${{ github.ref_name }}" in *-*) FLAGS="--prerelease";; esac
           # shellcheck disable=SC2086
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             $FLAGS \
             "dist/kanata-gui-${{ github.ref_name }}-macos-arm64.dmg" \
             "dist/kanata-gui-${{ github.ref_name }}-macos-arm64.pkg"
