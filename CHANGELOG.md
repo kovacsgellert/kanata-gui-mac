@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Fix: with Karabiner-Elements installed, Install removed kanata-gui's copy
+  of the VirtualHID daemon but left Karabiner-Elements' daemon without its
+  socket, so kanata could not reach the driver ("connect_failed
+  asio.system:61") until a reboot. Install now restarts that daemon
+
 ## 0.2.2
 
 - Fix: after running Install with 0.2.1, kanata could not be turned on

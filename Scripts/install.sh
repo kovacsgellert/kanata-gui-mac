@@ -263,6 +263,14 @@ if [ -d "$KE_APP" ] || /bin/launchctl print "$KE_VHID_SERVICE" >/dev/null 2>&1; 
     /bin/launchctl bootout "system/org.pqrs.Karabiner-VirtualHIDDevice-Daemon" 2>/dev/null || true
     rm -f "$VHID_PLIST"
     echo "==> removed duplicate VHID daemon plist (Karabiner-Elements runs the daemon)"
+    # Both daemons share one socket and ours bound it last: stopping ours
+    # leaves a dead socket, and kanata gets "connect_failed asio.system:61"
+    # until Karabiner-Elements' daemon re-creates it on restart.
+    if /bin/launchctl kickstart -k "$KE_VHID_SERVICE" 2>/dev/null; then
+      echo "==> restarted Karabiner-Elements' VHID daemon"
+    else
+      echo "WARNING: could not restart $KE_VHID_SERVICE; reboot if kanata cannot reach the driver" >&2
+    fi
   else
     echo "==> Karabiner-Elements runs the VHID daemon, not installing our own"
   fi
