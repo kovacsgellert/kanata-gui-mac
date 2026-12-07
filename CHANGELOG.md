@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- Fix: after running Install with 0.2.1, kanata could not be turned on
+  ("Bootstrap failed: 5"). 0.2.1 loaded kanata from a second plist in
+  /usr/local/libexec, which macOS refuses; kanata is loaded from its usual
+  plist in /Library/LaunchDaemons again. Run Install in Settings → Setup once
+  more after updating
+
 ## 0.2.1
 
 - kanata no longer starts at boot by itself. A new setting, **Turn on kanata

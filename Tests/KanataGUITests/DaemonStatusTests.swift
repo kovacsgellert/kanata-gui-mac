@@ -10,6 +10,7 @@ struct LaunchdJobTests {
     \tpath = /Library/LaunchDaemons/dev.kanata.gui.kanata.plist
     \ttype = LaunchDaemon
     \tstate = running
+    \tproperties = keepalive | runatload | inferred program | system service
 
     \tprogram = /usr/local/libexec/kanata-gui/kanata
     \targuments = {
@@ -35,7 +36,7 @@ struct LaunchdJobTests {
         #expect(job.pid == 712)
         #expect(job.runs == 1)
         #expect(job.lastExitCode == "(never exited)")
-        #expect(job.path == "/Library/LaunchDaemons/dev.kanata.gui.kanata.plist")
+        #expect(job.keepAlive)
     }
 
     @Test func ignoresNestedState() throws {
@@ -46,6 +47,7 @@ struct LaunchdJobTests {
         #expect(job.pid == nil)
         #expect(job.runs == 7)
         #expect(job.lastExitCode == "1")
+        #expect(!job.keepAlive)
     }
 
     @Test func rejectsGarbage() {
@@ -112,13 +114,13 @@ struct IsOnTests {
     let config = DaemonConfig(binaryPath: "/k", configPath: "/c.kbd", port: 10000, startsAtBoot: false)
     let legacy = DaemonConfig(binaryPath: "/k", configPath: "/c.kbd", port: 10000, startsAtBoot: true)
 
-    @Test func onWhileTheRunningCopyIsLoaded() {
-        let job = LaunchdJob(state: "running", path: KanataConstants.runningPlistPath, pid: 1, runs: 1)
+    @Test func onWhileLoadedWithKeepAlive() {
+        let job = LaunchdJob(state: "spawn scheduled", keepAlive: true, pid: nil, runs: 3)
         #expect(KanataDaemon.isOn(config: config, job: job))
     }
 
-    @Test func offWhenOnlyTheBootPlistIsLoaded() {
-        let job = LaunchdJob(state: "not running", path: KanataConstants.daemonPlistPath, runs: 0)
+    @Test func offWhenLoadedAtBootWithoutKeepAlive() {
+        let job = LaunchdJob(state: "not running", pid: nil, runs: 0)
         #expect(!KanataDaemon.isOn(config: config, job: job))
         #expect(!KanataDaemon.isOn(config: config, job: nil))
     }

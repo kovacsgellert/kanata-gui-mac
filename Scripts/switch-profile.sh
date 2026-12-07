@@ -4,12 +4,16 @@
 # passwordless sudo (see Resources/kanata-gui.sudoers), so it treats its
 # arguments as untrusted.
 #
-# kanata never starts at boot: the plist in /Library/LaunchDaemons keeps
-# RunAtLoad=false/KeepAlive=false and only records the binary, config and
-# port. Turning kanata on loads a copy of it with RunAtLoad/KeepAlive=true
-# from $LIBEXEC (launchd keeps it alive while it is loaded); turning it off
-# unloads it. After a restart kanata is off until the menu-bar app turns it
-# on again (which it does at launch when the user asked for that).
+# kanata never starts at boot. Turning it on writes the plist with
+# RunAtLoad/KeepAlive=true, loads it, then writes both back to false: launchd
+# keeps what it loaded (so it keeps kanata alive), while the file on disk
+# leaves kanata stopped at the next boot. Turning it off unloads it. After a
+# restart kanata is off until the menu-bar app turns it on again (which it
+# does at launch when the user asked for that).
+#
+# The plist must stay in /Library/LaunchDaemons: macOS's background item
+# approval is per path, and launchd refuses (error 5) to load the same job
+# from anywhere else.
 #
 #   switch-profile.sh <cfg> <port> [on|off]  # switch config (default: on)
 #   switch-profile.sh --disable               # keep config, stop
@@ -17,8 +21,8 @@
 set -eu
 PLIST="/Library/LaunchDaemons/dev.kanata.gui.kanata.plist"
 LABEL="dev.kanata.gui.kanata"
-# Loaded while kanata is on. Root-owned folder, so nobody else can swap it.
-RUNNING_PLIST="/usr/local/libexec/kanata-gui/dev.kanata.gui.kanata.running.plist"
+# Written by 0.2.1, which loaded kanata from there (launchd refused it).
+STALE_PLIST="/usr/local/libexec/kanata-gui/dev.kanata.gui.kanata.running.plist"
 LOG_DIR="/Library/Logs/Kanata"
 MAX_LOG_BYTES=1048576
 
@@ -64,36 +68,31 @@ prepare_logs() {
   done
 }
 
-# Rewrites $PLIST (config changes) and writes the copy that is loaded while
-# kanata is on. Neither starts kanata at boot: nothing loads the copy then.
-TMP="$(mktemp /tmp/dev.kanata.gui.kanata.XXXXXX)"
-TMP_RUN="$(mktemp /tmp/dev.kanata.gui.kanata.XXXXXX)"
-trap 'rm -f "$TMP" "$TMP_RUN"' EXIT
-/usr/bin/python3 - "$PLIST" "$MODE" "$CFG" "$PORT" "$TMP" "$TMP_RUN" <<'PY'
+# $TMP_ON is loaded to start kanata; $TMP_OFF is what stays on disk.
+TMP_ON="$(mktemp /tmp/dev.kanata.gui.kanata.XXXXXX)"
+TMP_OFF="$(mktemp /tmp/dev.kanata.gui.kanata.XXXXXX)"
+trap 'rm -f "$TMP_ON" "$TMP_OFF"' EXIT
+/usr/bin/python3 - "$PLIST" "$MODE" "$CFG" "$PORT" "$TMP_ON" "$TMP_OFF" <<'PY'
 import plistlib, sys
-plist_path, mode, cfg, port, tmp, tmp_run = sys.argv[1:7]
+plist_path, mode, cfg, port, tmp_on, tmp_off = sys.argv[1:7]
 with open(plist_path, 'rb') as f:
     pl = plistlib.load(f)
 if mode == 'switch':
     args = pl.get('ProgramArguments', [])
     bin_ = args[0] if args else '/usr/local/libexec/kanata-gui/kanata'
     pl['ProgramArguments'] = [bin_, '-c', cfg, '--port', str(port)]
-pl['RunAtLoad'] = False
-pl['KeepAlive'] = False
-with open(tmp, 'wb') as f:
-    plistlib.dump(pl, f)
-pl['RunAtLoad'] = True
-pl['KeepAlive'] = True
-with open(tmp_run, 'wb') as f:
-    plistlib.dump(pl, f)
+for path, on in ((tmp_on, True), (tmp_off, False)):
+    pl['RunAtLoad'] = on
+    pl['KeepAlive'] = on
+    with open(path, 'wb') as f:
+        plistlib.dump(pl, f)
 PY
 # Validate before installing: a broken plist + bootout would leave kanata down.
-/usr/bin/plutil -lint "$TMP" >/dev/null
-/usr/bin/plutil -lint "$TMP_RUN" >/dev/null
-chmod 644 "$TMP" "$TMP_RUN"
-chown root:wheel "$TMP" "$TMP_RUN"
-mv "$TMP" "$PLIST"
-trap 'rm -f "$TMP_RUN"' EXIT
+/usr/bin/plutil -lint "$TMP_ON" >/dev/null
+/usr/bin/plutil -lint "$TMP_OFF" >/dev/null
+chmod 644 "$TMP_ON" "$TMP_OFF"
+chown root:wheel "$TMP_ON" "$TMP_OFF"
+rm -f "$STALE_PLIST"
 
 START="off"
 case "$MODE" in
@@ -106,11 +105,16 @@ esac
 /bin/launchctl bootout "system/$LABEL" 2>/dev/null || true
 prepare_logs
 if [ "$START" = "on" ]; then
-  mv "$TMP_RUN" "$RUNNING_PLIST"
+  mv "$TMP_ON" "$PLIST"
+  # Put the boot-safe file back even if loading fails.
+  if /bin/launchctl bootstrap system "$PLIST"; then LOADED=0; else LOADED=$?; fi
+  mv "$TMP_OFF" "$PLIST"
   trap - EXIT
-  /bin/launchctl bootstrap system "$RUNNING_PLIST"
+  [ "$LOADED" -eq 0 ] || exit "$LOADED"
 else
-  rm -f "$RUNNING_PLIST"
+  mv "$TMP_OFF" "$PLIST"
+  rm -f "$TMP_ON"
+  trap - EXIT
 fi
 
 case "$MODE" in

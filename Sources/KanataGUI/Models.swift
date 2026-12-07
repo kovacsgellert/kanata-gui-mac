@@ -62,8 +62,8 @@ struct DaemonConfig: Equatable {
     var binaryPath: String?
     var configPath: String?
     var port: Int?
-    /// RunAtLoad: set by helpers before 0.2.1, which kept kanata on across
-    /// restarts. Newer ones leave it off and load a copy while kanata is on.
+    /// RunAtLoad: set by helpers up to 0.2.0, which kept kanata on across
+    /// restarts. Newer ones only set it while loading the job, then clear it.
     var startsAtBoot: Bool
 
     init(binaryPath: String?, configPath: String?, port: Int?, startsAtBoot: Bool) {
@@ -92,8 +92,8 @@ struct DaemonConfig: Equatable {
 /// The parts of `launchctl print system/<label>` we use.
 struct LaunchdJob: Equatable {
     var state: String
-    /// The plist the job was loaded from.
-    var path: String?
+    /// launchd keeps it alive: it was loaded with KeepAlive, i.e. turned on.
+    var keepAlive = false
     var pid: Int?
     var runs: Int
     /// "(never exited)" or a number, as launchctl prints it.
@@ -116,7 +116,9 @@ struct LaunchdJob: Equatable {
         guard let state = fields["state"] else { return nil }
         return LaunchdJob(
             state: state,
-            path: fields["path"],
+            keepAlive: fields["properties"]?
+                .split(separator: "|")
+                .contains { $0.trimmingCharacters(in: .whitespaces) == "keepalive" } ?? false,
             pid: fields["pid"].flatMap { Int($0) },
             runs: fields["runs"].flatMap { Int($0) } ?? 0,
             lastExitCode: fields["last exit code"]
@@ -125,10 +127,10 @@ struct LaunchdJob: Equatable {
 }
 
 extension KanataDaemon {
-    /// Whether kanata is meant to run: loaded from the copy the helper loads
-    /// while it is on, or set to start at boot by a pre-0.2.1 helper.
+    /// Whether kanata is meant to run: loaded with KeepAlive (the plist on
+    /// disk no longer says so), or set to start at boot by a helper up to 0.2.0.
     static func isOn(config: DaemonConfig?, job: LaunchdJob?) -> Bool {
-        job?.path == KanataConstants.runningPlistPath || config?.startsAtBoot == true
+        job?.keepAlive == true || config?.startsAtBoot == true
     }
 }
 
@@ -204,8 +206,6 @@ enum KanataConstants {
     static let daemonPlistPath = "/Library/LaunchDaemons/dev.kanata.gui.kanata.plist"
     static let libexecDir = "/usr/local/libexec/kanata-gui"
     static let installedSwitchScript = "/usr/local/libexec/kanata-gui/switch-profile.sh"
-    /// The daemon plist copy that is loaded while kanata is on.
-    static let runningPlistPath = "/usr/local/libexec/kanata-gui/dev.kanata.gui.kanata.running.plist"
     /// Root-owned kanata copy the installer puts in place.
     static let installedKanata = "/usr/local/libexec/kanata-gui/kanata"
     static let sudoersPath = "/etc/sudoers.d/kanata-gui"

@@ -32,10 +32,12 @@ plist's `ProgramArguments` atomically (plistlib, `mktemp` + `mv`, `root:wheel`) 
 bootout` + `bootstrap`, which re-reads the plist (`kickstart -k` would restart with the old
 arguments). On/Off use the same script (`--enable` / `--disable`).
 
-On/Off lasts for the current boot only. The plist in `/Library/LaunchDaemons` keeps `RunAtLoad`
-and `KeepAlive` false, so launchd loads it at boot without starting kanata. Turning kanata on
-loads a copy with both set to true from `/usr/local/libexec/kanata-gui/` (root-owned; nothing
-loads it at boot), so launchd keeps kanata alive while it is on; turning it off unloads it.
+On/Off lasts for the current boot only. Turning kanata on writes the plist with `RunAtLoad` and
+`KeepAlive` true, bootstraps it, then writes both back to false: launchd keeps what it loaded, so
+it keeps kanata alive, while the file on disk leaves kanata stopped at the next boot. Turning it
+off unloads the job. The plist cannot be loaded from anywhere else: macOS approves background
+items per path, and launchd refuses (error 5) the same job from an unapproved path.
+
 Whether kanata comes up after a restart is the app's setting **Turn on kanata when KanataGUI
 starts** (stored in `~/Library/Application Support/kanata-gui/settings.json`); together with
 **Start KanataGUI at login** it starts kanata at login. Quitting the app leaves kanata running.
@@ -47,9 +49,9 @@ Reading state needs no privileges, so the only sudoers rule is the switch script
 - The daemon plist (world-readable) says which binary and config kanata runs with. It is the
   source of truth for the active profile.
 - `launchctl print system/dev.kanata.gui.kanata` (works as any user) says whether launchd has it
-  running, how often it ran and its last exit code. Its `path` is the On/Off switch: kanata is
-  on while the job is loaded from the copy in `/usr/local/libexec/kanata-gui/`. (Helpers before
-  0.2.1 set `RunAtLoad` in the plist instead; the app still reads that as on.)
+  running, how often it ran and its last exit code. Its `properties` are the On/Off switch:
+  kanata is on while the job is loaded with `keepalive`. (Helpers up to 0.2.0 set `RunAtLoad` in
+  the plist instead; the app still reads that as on.)
 - A TCP connect to kanata's `--port` confirms kanata itself is up. launchd reporting "running"
   is not enough: with `KeepAlive`, kanata failing on missing permissions or an inactive driver
   shows up as a restart loop.
