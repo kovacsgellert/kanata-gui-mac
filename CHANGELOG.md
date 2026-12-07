@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+- kanata no longer starts at boot by itself. A new setting, **Turn on kanata
+  when KanataGUI starts** (Settings → General), decides whether it comes up
+  with the app; together with **Start KanataGUI at login** it starts kanata
+  at login. The On/Off switch now lasts until you turn kanata off or restart
+  your Mac, and quitting KanataGUI leaves kanata running
+- Upgrading: run Install in Settings → Setup once to update the helper. The
+  new setting starts out on if kanata was on before
+
 ## 0.2.0
 
 Security

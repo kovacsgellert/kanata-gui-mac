@@ -18,7 +18,7 @@ user-space tray app therefore cannot own the kanata process.
 ┌───────────────▼──────────────────────────────────────────────┐
 │ LaunchDaemon system/dev.kanata.gui.kanata (root)             │
 │ /usr/local/libexec/kanata-gui/kanata -c <cfg> --port 10000   │
-│ RunAtLoad + KeepAlive while On → starts at boot, no password │
+│ loaded with KeepAlive while On; never starts at boot         │
 └───────────────┬──────────────────────────────────────────────┘
                 │ grabs keyboard via
 ┌───────────────▼──────────────────────────────────────────────┐
@@ -28,18 +28,28 @@ user-space tray app therefore cannot own the kanata process.
 ```
 
 Profile switch = `kanata --check` (user) → privileged `switch-profile.sh` rewrites the daemon
-plist (`ProgramArguments`, `RunAtLoad`/`KeepAlive`) atomically (plistlib, `mktemp` + `mv`,
-`root:wheel`) → `launchctl bootout` + `bootstrap`, which re-reads the plist (`kickstart -k` would
-restart with the old arguments). On/Off use the same script (`--enable` / `--disable`).
+plist's `ProgramArguments` atomically (plistlib, `mktemp` + `mv`, `root:wheel`) → `launchctl
+bootout` + `bootstrap`, which re-reads the plist (`kickstart -k` would restart with the old
+arguments). On/Off use the same script (`--enable` / `--disable`).
+
+On/Off lasts for the current boot only. The plist in `/Library/LaunchDaemons` keeps `RunAtLoad`
+and `KeepAlive` false, so launchd loads it at boot without starting kanata. Turning kanata on
+loads a copy with both set to true from `/usr/local/libexec/kanata-gui/` (root-owned; nothing
+loads it at boot), so launchd keeps kanata alive while it is on; turning it off unloads it.
+Whether kanata comes up after a restart is the app's setting **Turn on kanata when KanataGUI
+starts** (stored in `~/Library/Application Support/kanata-gui/settings.json`); together with
+**Start KanataGUI at login** it starts kanata at login. Quitting the app leaves kanata running.
 
 ## Status
 
 Reading state needs no privileges, so the only sudoers rule is the switch script:
 
-- The daemon plist (world-readable) says which binary and config kanata runs with and whether it
-  is enabled. It is the source of truth for the active profile and the On/Off switch.
+- The daemon plist (world-readable) says which binary and config kanata runs with. It is the
+  source of truth for the active profile.
 - `launchctl print system/dev.kanata.gui.kanata` (works as any user) says whether launchd has it
-  running, how often it ran and its last exit code.
+  running, how often it ran and its last exit code. Its `path` is the On/Off switch: kanata is
+  on while the job is loaded from the copy in `/usr/local/libexec/kanata-gui/`. (Helpers before
+  0.2.1 set `RunAtLoad` in the plist instead; the app still reads that as on.)
 - A TCP connect to kanata's `--port` confirms kanata itself is up. launchd reporting "running"
   is not enough: with `KeepAlive`, kanata failing on missing permissions or an inactive driver
   shows up as a restart loop.

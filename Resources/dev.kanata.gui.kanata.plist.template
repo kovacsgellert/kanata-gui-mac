@@ -18,9 +18,9 @@
     <false/>
     <key>KeepAlive</key>
     <false/>
-    <!-- Default is INACTIVE: kanata only runs after the user flips the On
-         toggle in the menu-bar app, which rewrites RunAtLoad/KeepAlive to
-         true via Scripts/switch-profile.sh. -->
+    <!-- Never starts at boot. Turning kanata on in the menu-bar app loads a
+         copy with RunAtLoad/KeepAlive=true from /usr/local/libexec/kanata-gui
+         (see Scripts/switch-profile.sh); this file keeps both false. -->
     <key>StandardOutPath</key>
     <string>/Library/Logs/Kanata/kanata.out.log</string>
     <key>StandardErrorPath</key>

@@ -55,7 +55,7 @@ private struct GeneralTab: View {
                         Button("Check Setup") { model.settingsTab = .setup }
                     }
                 }
-                Text("While on, kanata starts with your Mac, before anyone logs in. Turning it off keeps it off across restarts.")
+                Text("kanata stays on until you turn it off or restart your Mac, even if you quit KanataGUI.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -74,10 +74,15 @@ private struct GeneralTab: View {
                 }
             }
 
-            Section("Login") {
+            Section {
                 Toggle("Start KanataGUI at login", isOn: Binding(
                     get: { model.loginItem.isOn },
                     set: { model.loginItem.set($0) }
+                ))
+                .toggleStyle(.switch)
+                Toggle("Turn on kanata when KanataGUI starts", isOn: Binding(
+                    get: { model.preferences.startKanataOnLaunch },
+                    set: { model.preferences.startKanataOnLaunch = $0 }
                 ))
                 .toggleStyle(.switch)
                 if model.loginItem.needsApproval {
@@ -92,6 +97,10 @@ private struct GeneralTab: View {
                     Text("Could not change the login item: \(error)")
                         .font(.caption).foregroundStyle(.red)
                 }
+            } header: {
+                Text("Startup")
+            } footer: {
+                Text("With both on, kanata starts when you log in.")
             }
         }
         .formStyle(.grouped)

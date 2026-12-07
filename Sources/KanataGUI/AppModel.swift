@@ -13,6 +13,7 @@ enum SettingsTab: Hashable {
 final class AppModel {
     let profiles = ProfileStore()
     let loginItem = LoginItem()
+    let preferences = Preferences()
     let setup = SetupModel()
 
     private(set) var status: KanataStatus = .unknown
@@ -28,8 +29,9 @@ final class AppModel {
     /// When we last (re)started kanata: a closed port is expected for a moment.
     private var startedAt: Date?
 
-    /// User intent, as stored in the daemon plist (survives reboots).
-    var isEnabled: Bool { config?.enabled ?? false }
+    /// kanata is meant to run (it may still be failing). Lasts until it is
+    /// turned off or the Mac restarts.
+    private(set) var isEnabled = false
     var isInstalled: Bool { status != .notInstalled && status != .unknown }
 
     /// The profile the daemon is configured with.
@@ -49,11 +51,17 @@ final class AppModel {
     // MARK: - Lifecycle
 
     func start() {
-        loginItem.registerOnFirstLaunch()
+        loginItem.registerOnFirstLaunch(preferences)
+        // Up to 0.2.0, "on" survived restarts; keep that for those users.
+        preferences.migrateStartKanata(wasOn: KanataDaemon.readConfig()?.startsAtBoot ?? false)
         Task {
             await refresh()
-            // Boot race: launchd may not have started the daemon yet when the
-            // app comes up at login; re-check shortly after.
+            if preferences.startKanataOnLaunch, isInstalled, !isEnabled {
+                await setEnabled(true)
+            }
+            // Boot race with helpers before 0.2.1, which start kanata at boot:
+            // launchd may not have started it yet when the app comes up at
+            // login; re-check shortly after.
             try? await Task.sleep(for: .seconds(3))
             await refresh()
         }
@@ -77,8 +85,9 @@ final class AppModel {
             portOpen = await Shell.isPortOpen(config?.port ?? KanataConstants.defaultTCPPort)
         }
         let recentlyStarted = startedAt.map { Date().timeIntervalSince($0) < 8 } ?? false
+        let enabled = KanataDaemon.isOn(config: config, job: job)
         var status = KanataStatus.derive(
-            installed: installed, config: config, job: job,
+            installed: installed, enabled: enabled, job: job,
             portOpen: portOpen, recentlyStarted: recentlyStarted)
         // Without a probe, keep a known problem with the same process.
         if !probePort, status == .running, self.status == .notResponding {
@@ -86,6 +95,7 @@ final class AppModel {
         }
 
         self.config = config
+        self.isEnabled = enabled
         self.status = status
         binaryIsUnsafe = config?.binaryPath.map { !KanataDaemon.isRootControlled($0) } ?? false
         if let path = config?.configPath { profiles.selectedPath = path }

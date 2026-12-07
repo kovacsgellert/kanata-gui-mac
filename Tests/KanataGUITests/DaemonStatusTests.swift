@@ -35,6 +35,7 @@ struct LaunchdJobTests {
         #expect(job.pid == 712)
         #expect(job.runs == 1)
         #expect(job.lastExitCode == "(never exited)")
+        #expect(job.path == "/Library/LaunchDaemons/dev.kanata.gui.kanata.plist")
     }
 
     @Test func ignoresNestedState() throws {
@@ -64,48 +65,84 @@ struct DaemonConfigTests {
         #expect(config.binaryPath == "/usr/local/libexec/kanata-gui/kanata")
         #expect(config.configPath == "/Users/me/a b.kbd")
         #expect(config.port == 10001)
-        #expect(config.enabled)
+        #expect(config.startsAtBoot)
     }
 
     @Test func defaultsToDisabled() throws {
         let data = try PropertyListSerialization.data(
             fromPropertyList: ["ProgramArguments": ["/bin/kanata"]], format: .xml, options: 0)
         let config = try #require(DaemonConfig(plistData: data))
-        #expect(!config.enabled)
+        #expect(!config.startsAtBoot)
         #expect(config.configPath == nil)
     }
 }
 
 struct KanataStatusTests {
-    let on = DaemonConfig(binaryPath: "/k", configPath: "/c.kbd", port: 10000, enabled: true)
-    let off = DaemonConfig(binaryPath: "/k", configPath: "/c.kbd", port: 10000, enabled: false)
     let running = LaunchdJob(state: "running", pid: 1, runs: 1, lastExitCode: "(never exited)")
     let crashing = LaunchdJob(state: "spawn scheduled", pid: nil, runs: 9, lastExitCode: "1")
 
     @Test func notInstalledWins() {
-        #expect(KanataStatus.derive(installed: false, config: on, job: running, portOpen: true, recentlyStarted: false) == .notInstalled)
+        #expect(KanataStatus.derive(installed: false, enabled: true, job: running, portOpen: true, recentlyStarted: false) == .notInstalled)
     }
 
     @Test func runningNeedsTheOpenPort() {
-        #expect(KanataStatus.derive(installed: true, config: on, job: running, portOpen: true, recentlyStarted: false) == .running)
-        #expect(KanataStatus.derive(installed: true, config: on, job: running, portOpen: nil, recentlyStarted: false) == .running)
-        #expect(KanataStatus.derive(installed: true, config: on, job: running, portOpen: false, recentlyStarted: true) == .starting)
-        #expect(KanataStatus.derive(installed: true, config: on, job: running, portOpen: false, recentlyStarted: false) == .notResponding)
+        #expect(KanataStatus.derive(installed: true, enabled: true, job: running, portOpen: true, recentlyStarted: false) == .running)
+        #expect(KanataStatus.derive(installed: true, enabled: true, job: running, portOpen: nil, recentlyStarted: false) == .running)
+        #expect(KanataStatus.derive(installed: true, enabled: true, job: running, portOpen: false, recentlyStarted: true) == .starting)
+        #expect(KanataStatus.derive(installed: true, enabled: true, job: running, portOpen: false, recentlyStarted: false) == .notResponding)
     }
 
     @Test func crashLoopIsFailing() {
-        #expect(KanataStatus.derive(installed: true, config: on, job: crashing, portOpen: nil, recentlyStarted: false)
+        #expect(KanataStatus.derive(installed: true, enabled: true, job: crashing, portOpen: nil, recentlyStarted: false)
             == .failing(lastExitCode: "1"))
     }
 
     @Test func enabledButNotLoadedIsFailing() {
-        #expect(KanataStatus.derive(installed: true, config: on, job: nil, portOpen: nil, recentlyStarted: false)
+        #expect(KanataStatus.derive(installed: true, enabled: true, job: nil, portOpen: nil, recentlyStarted: false)
             == .failing(lastExitCode: nil))
     }
 
     @Test func offIsStopped() {
-        #expect(KanataStatus.derive(installed: true, config: off, job: nil, portOpen: nil, recentlyStarted: false) == .stopped)
-        #expect(KanataStatus.derive(installed: true, config: off, job: crashing, portOpen: nil, recentlyStarted: false) == .stopped)
+        #expect(KanataStatus.derive(installed: true, enabled: false, job: nil, portOpen: nil, recentlyStarted: false) == .stopped)
+        #expect(KanataStatus.derive(installed: true, enabled: false, job: crashing, portOpen: nil, recentlyStarted: false) == .stopped)
+    }
+}
+
+struct IsOnTests {
+    let config = DaemonConfig(binaryPath: "/k", configPath: "/c.kbd", port: 10000, startsAtBoot: false)
+    let legacy = DaemonConfig(binaryPath: "/k", configPath: "/c.kbd", port: 10000, startsAtBoot: true)
+
+    @Test func onWhileTheRunningCopyIsLoaded() {
+        let job = LaunchdJob(state: "running", path: KanataConstants.runningPlistPath, pid: 1, runs: 1)
+        #expect(KanataDaemon.isOn(config: config, job: job))
+    }
+
+    @Test func offWhenOnlyTheBootPlistIsLoaded() {
+        let job = LaunchdJob(state: "not running", path: KanataConstants.daemonPlistPath, runs: 0)
+        #expect(!KanataDaemon.isOn(config: config, job: job))
+        #expect(!KanataDaemon.isOn(config: config, job: nil))
+    }
+
+    @Test func legacyStartAtBootCountsAsOn() {
+        #expect(KanataDaemon.isOn(config: legacy, job: nil))
+    }
+}
+
+struct PreferencesTests {
+    @MainActor @Test func keepsOtherKeysAndMigratesOnce() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(#"{"didRegisterLoginItem":true}"#.utf8).write(to: file)
+
+        let prefs = Preferences(file: file)
+        prefs.migrateStartKanata(wasOn: true)
+        #expect(prefs.startKanataOnLaunch)
+        prefs.migrateStartKanata(wasOn: false)
+        #expect(prefs.startKanataOnLaunch)
+
+        let reloaded = Preferences(file: file)
+        #expect(reloaded.didRegisterLoginItem)
+        #expect(reloaded.startKanataOnLaunch)
     }
 }
 

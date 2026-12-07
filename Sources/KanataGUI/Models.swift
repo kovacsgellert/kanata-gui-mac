@@ -55,20 +55,22 @@ enum KanataStatus: Equatable {
     }
 }
 
-/// What the daemon plist says: which binary and config kanata runs with, and
-/// whether it is enabled (RunAtLoad). The plist is world-readable, so this
-/// needs no privileges, and it is the source of truth for the active profile.
+/// What the daemon plist says: which binary and config kanata runs with. The
+/// plist is world-readable, so this needs no privileges, and it is the source
+/// of truth for the active profile.
 struct DaemonConfig: Equatable {
     var binaryPath: String?
     var configPath: String?
     var port: Int?
-    var enabled: Bool
+    /// RunAtLoad: set by helpers before 0.2.1, which kept kanata on across
+    /// restarts. Newer ones leave it off and load a copy while kanata is on.
+    var startsAtBoot: Bool
 
-    init(binaryPath: String?, configPath: String?, port: Int?, enabled: Bool) {
+    init(binaryPath: String?, configPath: String?, port: Int?, startsAtBoot: Bool) {
         self.binaryPath = binaryPath
         self.configPath = configPath
         self.port = port
-        self.enabled = enabled
+        self.startsAtBoot = startsAtBoot
     }
 
     init?(plistData: Data) {
@@ -83,13 +85,15 @@ struct DaemonConfig: Equatable {
             if arg == "-c" { configPath = args[i + 1] }
             if arg == "--port" { port = Int(args[i + 1]) }
         }
-        enabled = plist["RunAtLoad"] as? Bool ?? false
+        startsAtBoot = plist["RunAtLoad"] as? Bool ?? false
     }
 }
 
 /// The parts of `launchctl print system/<label>` we use.
 struct LaunchdJob: Equatable {
     var state: String
+    /// The plist the job was loaded from.
+    var path: String?
     var pid: Int?
     var runs: Int
     /// "(never exited)" or a number, as launchctl prints it.
@@ -112,6 +116,7 @@ struct LaunchdJob: Equatable {
         guard let state = fields["state"] else { return nil }
         return LaunchdJob(
             state: state,
+            path: fields["path"],
             pid: fields["pid"].flatMap { Int($0) },
             runs: fields["runs"].flatMap { Int($0) } ?? 0,
             lastExitCode: fields["last exit code"]
@@ -119,18 +124,25 @@ struct LaunchdJob: Equatable {
     }
 }
 
+extension KanataDaemon {
+    /// Whether kanata is meant to run: loaded from the copy the helper loads
+    /// while it is on, or set to start at boot by a pre-0.2.1 helper.
+    static func isOn(config: DaemonConfig?, job: LaunchdJob?) -> Bool {
+        job?.path == KanataConstants.runningPlistPath || config?.startsAtBoot == true
+    }
+}
+
 extension KanataStatus {
-    /// Combines what launchd and the plist say with whether kanata answers on
-    /// its TCP port (`nil` when not probed).
+    /// Combines whether kanata is meant to run (`enabled`), what launchd says
+    /// and whether kanata answers on its TCP port (`nil` when not probed).
     static func derive(
         installed: Bool,
-        config: DaemonConfig?,
+        enabled: Bool,
         job: LaunchdJob?,
         portOpen: Bool?,
         recentlyStarted: Bool
     ) -> KanataStatus {
         guard installed else { return .notInstalled }
-        let enabled = config?.enabled ?? false
         guard let job else {
             // Not loaded: off, unless it should be running.
             return enabled ? .failing(lastExitCode: nil) : .stopped
@@ -192,6 +204,8 @@ enum KanataConstants {
     static let daemonPlistPath = "/Library/LaunchDaemons/dev.kanata.gui.kanata.plist"
     static let libexecDir = "/usr/local/libexec/kanata-gui"
     static let installedSwitchScript = "/usr/local/libexec/kanata-gui/switch-profile.sh"
+    /// The daemon plist copy that is loaded while kanata is on.
+    static let runningPlistPath = "/usr/local/libexec/kanata-gui/dev.kanata.gui.kanata.running.plist"
     /// Root-owned kanata copy the installer puts in place.
     static let installedKanata = "/usr/local/libexec/kanata-gui/kanata"
     static let sudoersPath = "/etc/sudoers.d/kanata-gui"

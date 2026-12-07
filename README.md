@@ -58,6 +58,10 @@ certificate, so macOS also recognizes each update as the same app. Coming from 0
 macOS treats the update as a new app once: if **Start KanataGUI at login** stops working, toggle
 it off and on again in Settings → General.
 
+Coming from 0.2.0 or older: run **Install** in Settings → Setup once more. kanata then no longer
+starts at boot on its own; it starts when KanataGUI does if **Turn on kanata when KanataGUI
+starts** is on in Settings → General (on by default if kanata was on before).
+
 ### Releasing
 
 Pushing a version tag like `0.1.0` triggers the `Release` workflow, which runs the tests, packages

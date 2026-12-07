@@ -320,15 +320,19 @@ for f in kanata.out.log kanata.err.log; do
   chmod 644 "$LOG_DIR/$f"
 done
 
-# 6. LaunchDaemon for kanata (root). Kanata is INACTIVE by default:
-# fresh installs get RunAtLoad=false/KeepAlive=false and are left stopped;
-# the menu-bar On toggle enables it on demand. Reinstalls preserve the
-# currently configured profile, port, and enabled state.
+# 6. LaunchDaemon for kanata (root). It never starts at boot: the plist keeps
+# RunAtLoad=false/KeepAlive=false, and the menu-bar app turns kanata on per
+# session (see switch-profile.sh). Reinstalls preserve the configured profile
+# and port, and keep kanata running if it was on.
+WAS_ON="off"
+if /bin/launchctl print "system/$LABEL" 2>/dev/null | grep -q '^	state = running'; then
+  WAS_ON="on"
+fi
 /usr/bin/python3 - "$PLIST_DST" "$REPO_ROOT/Resources/dev.kanata.gui.kanata.plist.template" \
   "$KANATA_BIN" "$FIRST_CFG" "$WORK/daemon.plist" <<'EOF'
 import os, plistlib, sys
 dst, template, kanata_bin, first_cfg, out = sys.argv[1:6]
-cfg, port, enabled = first_cfg, '10000', False
+cfg, port = first_cfg, '10000'
 try:
     with open(dst, 'rb') as f:
         old = plistlib.load(f)
@@ -338,32 +342,28 @@ try:
             cfg = args[i + 1]
         if a == '--port' and args[i + 1].isdigit():
             port = args[i + 1]
-    enabled = old.get('RunAtLoad') is True
-    print(f'==> keeping existing daemon config: {cfg} (port {port}, {"on" if enabled else "off"})')
+    print(f'==> keeping existing daemon config: {cfg} (port {port})')
 except FileNotFoundError:
     pass
 except Exception as e:
     print(f'WARNING: could not read existing daemon plist ({e}); starting fresh')
-with open(out + '.state', 'w') as f:
-    f.write('on' if enabled else 'off')
 with open(template, 'rb') as f:
     pl = plistlib.load(f)
 pl['ProgramArguments'] = [kanata_bin, '-c', cfg, '--port', port]
-pl['RunAtLoad'] = enabled
-pl['KeepAlive'] = enabled
+pl['RunAtLoad'] = False
+pl['KeepAlive'] = False
 with open(out, 'wb') as f:
     plistlib.dump(pl, f)
 EOF
-ENABLED="$(cat "$WORK/daemon.plist.state")"
 /usr/bin/plutil -lint "$WORK/daemon.plist"
 install -m 644 -o root -g wheel "$WORK/daemon.plist" "$PLIST_DST"
-/bin/launchctl bootout "system/$LABEL" 2>/dev/null || true
-if [ "$ENABLED" = "on" ]; then
-  /bin/launchctl bootstrap system "$PLIST_DST" \
-    || echo "WARNING: daemon plist updated but start failed; reboot or run: sudo launchctl bootstrap system $PLIST_DST" >&2
-  echo "==> kanata daemon enabled (running)"
+if [ "$WAS_ON" = "on" ]; then
+  /bin/sh "$LIBEXEC/switch-profile.sh" --enable \
+    || echo "WARNING: daemon plist updated but start failed; turn kanata on in the menu-bar app" >&2
+  echo "==> kanata daemon updated (running)"
 else
-  echo "==> kanata daemon installed but INACTIVE (flip On in the menu-bar app to start)"
+  /bin/sh "$LIBEXEC/switch-profile.sh" --disable >/dev/null
+  echo "==> kanata daemon installed but off (turn it on in the menu-bar app)"
 fi
 
-echo "DONE. Next: approve the driver extension, grant Input Monitoring + Accessibility to $KANATA_BIN, then flip On in the menu-bar app."
+echo "DONE. Next: approve the driver extension, grant Input Monitoring + Accessibility to $KANATA_BIN, then turn kanata on in the menu-bar app."
