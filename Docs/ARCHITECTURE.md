@@ -22,7 +22,7 @@ user-space tray app therefore cannot own the kanata process.
 └───────────────┬──────────────────────────────────────────────┘
                 │ grabs keyboard via
 ┌───────────────▼──────────────────────────────────────────────┐
-│ Karabiner-DriverKit-VirtualHIDDevice v6.2.0 (DriverKit)      │
+│ Karabiner-DriverKit-VirtualHIDDevice v8.0.0 (DriverKit)      │
 │ daemon: org.pqrs.Karabiner-VirtualHIDDevice-Daemon           │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -100,10 +100,21 @@ BOTH privacy grants go to the kanata binary itself (at its exact path,
 
 ## Version pairing
 
-- kanata ≤ v1.12 ↔ driver v6.2.0 (protocol 5). This is the current default
-  (`--kanata-version v1.12.0 --driver-version v6.2.0`); the installer aborts on
-  a mismatched pair instead of installing a setup that can never connect.
-- kanata ≥ v1.13 ↔ driver v8.0.0 (protocol 7, breaking IPC change).
+- kanata ≥ v1.13 ↔ driver v8.x or v9.x (protocol 7). The default is
+  `--kanata-version v1.13.0 --driver-version v8.0.0`, the driver kanata's docs
+  name for this release. (The text of kanata's v1.13.0 GitHub release still
+  says v6.2.0; its source and docs at that tag say v8.0.0.) v9 only changed the
+  driver's C++ client API: protocol version, requests and report layouts are
+  those of v8.0.0. Karabiner-Elements bundles these newer drivers.
+- kanata ≤ v1.12 ↔ driver v6.x (protocol 5).
+
+The installer aborts on a mismatched pair instead of installing a setup that can
+never connect. An installed standalone driver that is too old is upgraded in
+place together with kanata: the pkg replaces the VirtualHID daemon, while the
+driver extension itself is 1.8.0 in both v6 and v8/v9, so it should need neither
+a reboot nor a new approval. A driver managed by Karabiner-Elements, or one
+newer than kanata supports, is left alone and the installer says what to do.
+
 Mismatch symptom: `connect_failed asio.system:2` loop or `Karabiner-VirtualHIDDevice driver is
 not activated`. Note kanata's per-release asset names change shape (older: 
 `kanata-macos-binaries-<arch>-<version>.zip`, newer: `macos-binaries-<arch>.zip`) —

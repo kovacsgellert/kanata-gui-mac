@@ -9,12 +9,6 @@ kanata publishes layer changes over its TCP feed (`--port 10000`; subscribe to
 kanata is alive, but does not read from it. Goal: per-layer menu-bar icon.
 Needs a small streaming TCP client with reconnect handling.
 
-## kanata ≥ 1.13 / driver v8
-
-The installer defaults to kanata v1.12.0 + driver v6.2.0, the newest stable
-pair. Once kanata 1.13 is stable, verify it with driver v8.x and make that
-the default (Settings → Setup → Custom versions already accepts the pair).
-
 ## Signed + notarized distribution
 
 Releases are signed with a self-signed certificate (stable identity across

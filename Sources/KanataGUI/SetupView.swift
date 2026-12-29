@@ -186,7 +186,7 @@ private struct VersionFields: View {
             if let problem = setup.versionProblem {
                 Text(problem).font(.caption).foregroundStyle(.red)
             } else {
-                Text("kanata up to 1.12 needs driver v6.x; kanata 1.13 and later needs v8.x.")
+                Text("kanata up to 1.12 needs driver v6.x; kanata 1.13 and later needs v8.x or v9.x.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Button("Use Recommended") {

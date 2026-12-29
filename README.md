@@ -36,7 +36,8 @@ for an administrator password once and installs:
 
 - a root-owned copy of kanata in `/usr/local/libexec/kanata-gui/` (copied from Homebrew when the
   right version is installed there, else downloaded from kanata's releases),
-- the Karabiner VirtualHIDDevice driver, unless one is already installed,
+- the Karabiner VirtualHIDDevice driver, unless one that works with this kanata is already
+  installed (an older standalone driver is updated in place),
 - the `dev.kanata.gui.kanata` LaunchDaemon (off until you flip the switch) and a one-line
   sudoers rule so switching needs no password.
 
@@ -49,6 +50,15 @@ buttons for each pane. **Uninstall…** in the same tab removes all of it again.
 Update with `brew upgrade --cask kanata-gui`, or by dragging the new version over the old one in
 Applications. The Input Monitoring and Accessibility permissions belong to the kanata binary, not
 to KanataGUI, so app updates never touch them.
+
+Coming from 0.2.3 or older: your setup keeps running kanata 1.12. To move to kanata 1.13, run
+**Install** in Settings → Setup once; it replaces kanata and updates the Karabiner driver from v6
+to v8 together, since neither works with the other's old version. Then grant Input Monitoring and
+Accessibility to kanata again (toggle them off and on). kanata 1.13 changes some behavior; see its
+[release notes](https://github.com/jtroo/kanata/releases/tag/v1.13.0).
+
+If your daemon still runs Homebrew's kanata (0.1.x setups), `brew upgrade` moves it to 1.13 without
+the driver, and kanata stops working until you run **Install**.
 
 Coming from 0.1.x: your setup keeps working, but run **Install** in Settings → Setup once. Older
 versions let the daemon run Homebrew's kanata, which your user account can replace, as root; Install
@@ -98,5 +108,5 @@ plist and restarts the daemon as root.
 ## Requirements
 
 - macOS 14+ on Apple Silicon (release builds are arm64; on Intel, build from source)
-- kanata v1.12.0 + Karabiner-DriverKit-VirtualHIDDevice v6.2.0 (verified protocol-5 pair;
-  kanata ≥ v1.13 will need driver v8.0.0 — see `Docs/ARCHITECTURE.md`)
+- kanata v1.13.0 + Karabiner-DriverKit-VirtualHIDDevice v8.0.0 (Install sets up both; driver v9
+  works too, and kanata ≤ v1.12 needs driver v6 — see `Docs/ARCHITECTURE.md`)

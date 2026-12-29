@@ -125,7 +125,9 @@ final class SetupModel {
                     detail: "\(kanata.abbreviatingHome) (\(version)) can be replaced without an admin password, and kanata runs as root. Install puts a root-owned copy in \(KanataConstants.libexecDir).",
                     state: config == nil ? .missing : .warning))
             } else {
-                checks.append(SetupCheck(title: "kanata binary", detail: "\(kanata) (\(version))", state: .ok))
+                let update = KanataVersions.isOlder(version, than: requestedKanata)
+                    ? " Install updates it to \(requestedKanata); grant the permissions below again afterwards." : ""
+                checks.append(SetupCheck(title: "kanata binary", detail: "\(kanata) (\(version)).\(update)", state: .ok))
             }
         } else {
             checks.append(SetupCheck(
@@ -137,18 +139,18 @@ final class SetupModel {
         // Karabiner driver, checked against the kanata that will actually run.
         let driverVersion = (NSDictionary(contentsOfFile: KanataConstants.driverDaemonInfoPlist)?[
             "CFBundleShortVersionString"] as? String)
-        let needMajor = KanataVersions.requiredDriverMajor(forKanata: kanataVersion ?? requestedKanata) ?? 6
+        let need = KanataVersions.driverMajors(forKanata: kanataVersion ?? requestedKanata)
+            ?? KanataVersions.driverMajors(forKanata: requestedKanata) ?? 8...9
         if let driverVersion {
-            let major = KanataVersions.majorMinor(driverVersion)?.0
-            if major == needMajor {
+            if let major = KanataVersions.majorMinor(driverVersion)?.0, need.contains(major) {
                 checks.append(SetupCheck(title: "Karabiner VirtualHIDDevice driver", detail: "v\(driverVersion)", state: .ok))
             } else {
-                let fix = fm.fileExists(atPath: KanataConstants.karabinerElementsApp)
-                    ? "Uninstall Karabiner-Elements (it bundles this driver), reboot, then Install."
-                    : "Deactivate it, reboot, then Install."
+                let fix = KanataVersions.driverFix(
+                    driver: driverVersion, requestedKanata: requestedKanata,
+                    karabinerElements: fm.fileExists(atPath: KanataConstants.karabinerElementsApp))
                 checks.append(SetupCheck(
                     title: "Karabiner VirtualHIDDevice driver",
-                    detail: "v\(driverVersion) is installed, but this kanata needs v\(needMajor).x. \(fix)",
+                    detail: "v\(driverVersion) is installed, but this kanata needs \(KanataVersions.describe(need)). \(fix)",
                     state: .missing))
             }
         } else {

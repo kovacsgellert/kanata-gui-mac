@@ -163,10 +163,11 @@ extension KanataStatus {
 }
 
 /// kanata/driver version pairing. kanata >= 1.13 speaks driver protocol 7
-/// (driver v8); older kanata needs the v6 driver.
+/// (driver v8 and v9); older kanata speaks protocol 5 (driver v6).
+/// Keep in sync with Scripts/install.sh.
 enum KanataVersions {
-    static let defaultKanata = "v1.12.0"
-    static let defaultDriver = "v6.2.0"
+    static let defaultKanata = "v1.13.0"
+    static let defaultDriver = "v8.0.0"
 
     /// (major, minor) from "v1.12.0", "1.12.0" or "kanata 1.12.0".
     static func majorMinor(_ version: String) -> (Int, Int)? {
@@ -179,9 +180,37 @@ enum KanataVersions {
         return (major, minor)
     }
 
-    static func requiredDriverMajor(forKanata version: String) -> Int? {
+    static func driverMajors(forKanata version: String) -> ClosedRange<Int>? {
         guard let (major, minor) = majorMinor(version) else { return nil }
-        return (major > 1 || (major == 1 && minor >= 13)) ? 8 : 6
+        return (major > 1 || (major == 1 && minor >= 13)) ? 8...9 : 6...6
+    }
+
+    /// "v6.x" or "v8.x or v9.x".
+    static func describe(_ majors: ClosedRange<Int>) -> String {
+        majors.map { "v\($0).x" }.joined(separator: " or ")
+    }
+
+    /// Whether `installed` is an older release than `requested` (major.minor).
+    static func isOlder(_ installed: String, than requested: String) -> Bool {
+        guard let a = majorMinor(installed), let b = majorMinor(requested) else { return false }
+        return a < b
+    }
+
+    /// What to do about an installed driver that does not work with the current
+    /// kanata, given that Install puts `requestedKanata` in place. Mirrors what
+    /// install.sh does.
+    static func driverFix(driver: String, requestedKanata: String, karabinerElements: Bool) -> String {
+        guard let major = majorMinor(driver)?.0, let need = driverMajors(forKanata: requestedKanata)
+        else { return "Run Install." }
+        if need.contains(major) { return "Install replaces kanata with \(requestedKanata), which works with it." }
+        if major < need.lowerBound {
+            return karabinerElements
+                ? "Update Karabiner-Elements (it bundles this driver), then Install."
+                : "Install updates it."
+        }
+        return karabinerElements
+            ? "Choose a newer kanata, or uninstall Karabiner-Elements (it bundles this driver) and reboot, then Install."
+            : "Choose a newer kanata, or remove the driver and reboot, then Install."
     }
 
     static func isValid(_ version: String) -> Bool {
@@ -191,12 +220,12 @@ enum KanataVersions {
     /// Why the pair cannot be installed, or nil when it can.
     static func problem(kanata: String, driver: String) -> String? {
         for v in [kanata, driver] where !isValid(v) {
-            return "“\(v)” is not a version like v1.12.0."
+            return "“\(v)” is not a version like v1.13.0."
         }
-        guard let need = requiredDriverMajor(forKanata: kanata),
+        guard let need = driverMajors(forKanata: kanata),
               let (driverMajor, _) = majorMinor(driver)
         else { return nil }
-        return driverMajor == need ? nil : "kanata \(kanata) needs Karabiner driver v\(need).x."
+        return need.contains(driverMajor) ? nil : "kanata \(kanata) needs Karabiner driver \(describe(need))."
     }
 }
 

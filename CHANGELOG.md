@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- kanata 1.13: Install now sets up kanata v1.13.0 with Karabiner driver v8.0.0
+  (was v1.12.0 with v6.2.0). Existing setups keep running 1.12 until you run
+  Install in Settings → Setup; it then updates kanata and a standalone v6
+  driver together. Grant Input Monitoring and Accessibility to kanata again
+  afterwards. Custom versions still accepts the 1.12 / v6 pair on a Mac
+  without a newer driver
+- Karabiner driver v9 (bundled with recent Karabiner-Elements) is accepted for
+  kanata 1.13 and later
+- Setup says when a newer kanata is available, and what to do about a driver
+  that does not match, instead of always asking to deactivate it and reboot
+
 ## 0.2.3
 
 - Fix: with Karabiner-Elements installed, Install removed kanata-gui's copy

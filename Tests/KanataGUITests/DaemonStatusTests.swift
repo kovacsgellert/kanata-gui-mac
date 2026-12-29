@@ -150,18 +150,64 @@ struct PreferencesTests {
 
 struct KanataVersionsTests {
     @Test func driverPairing() {
-        #expect(KanataVersions.requiredDriverMajor(forKanata: "v1.12.0") == 6)
-        #expect(KanataVersions.requiredDriverMajor(forKanata: "kanata 1.12.0") == 6)
-        #expect(KanataVersions.requiredDriverMajor(forKanata: "v1.13.0-prerelease-1") == 8)
-        #expect(KanataVersions.requiredDriverMajor(forKanata: "2.0.0") == 8)
+        #expect(KanataVersions.driverMajors(forKanata: "v1.12.0") == 6...6)
+        #expect(KanataVersions.driverMajors(forKanata: "kanata 1.12.0") == 6...6)
+        #expect(KanataVersions.driverMajors(forKanata: "v1.13.0-prerelease-1") == 8...9)
+        #expect(KanataVersions.driverMajors(forKanata: "kanata 1.13.0") == 8...9)
+        #expect(KanataVersions.driverMajors(forKanata: "2.0.0") == 8...9)
     }
 
     @Test func validation() {
+        #expect(KanataVersions.problem(
+            kanata: KanataVersions.defaultKanata, driver: KanataVersions.defaultDriver) == nil)
         #expect(KanataVersions.problem(kanata: "v1.12.0", driver: "v6.2.0") == nil)
+        #expect(KanataVersions.problem(kanata: "v1.12.0", driver: "v8.0.0") != nil)
         #expect(KanataVersions.problem(kanata: "v1.13.0", driver: "v8.7.0") == nil)
+        #expect(KanataVersions.problem(kanata: "v1.13.0", driver: "v9.1.0") == nil)
         #expect(KanataVersions.problem(kanata: "v1.13.0", driver: "v6.2.0") != nil)
+        #expect(KanataVersions.problem(kanata: "v1.13.0", driver: "v10.0.0") != nil)
         #expect(KanataVersions.problem(kanata: "v1.12.0; rm -rf /", driver: "v6.2.0") != nil)
         #expect(KanataVersions.problem(kanata: "1.12.0", driver: "v6.2.0") != nil)
+    }
+
+    @Test func updateAvailable() {
+        #expect(KanataVersions.isOlder("kanata 1.12.0", than: "v1.13.0"))
+        #expect(KanataVersions.isOlder("kanata 1.9.0", than: "v1.13.0"))
+        #expect(!KanataVersions.isOlder("kanata 1.13.0", than: "v1.13.0"))
+        #expect(!KanataVersions.isOlder("kanata 2.0.0", than: "v1.13.0"))
+        #expect(!KanataVersions.isOlder("version unknown", than: "v1.13.0"))
+    }
+
+    @Test func driverFix() {
+        func fix(_ driver: String, _ kanata: String, ke: Bool = false) -> String {
+            KanataVersions.driverFix(driver: driver, requestedKanata: kanata, karabinerElements: ke)
+        }
+        // kanata was upgraded on its own (e.g. by Homebrew); the driver was not.
+        #expect(fix("6.2.0", "v1.13.0") == "Install updates it.")
+        #expect(fix("6.2.0", "v1.13.0", ke: true).contains("Update Karabiner-Elements"))
+        // Karabiner-Elements updated the driver under an older kanata.
+        #expect(fix("9.1.0", "v1.13.0", ke: true).contains("Install replaces kanata"))
+        #expect(fix("8.0.0", "v1.12.0").contains("Choose a newer kanata"))
+    }
+
+    /// install.sh repeats the defaults and the pairing for command-line use. It
+    /// checks both before asking for root, so this runs without privileges.
+    @Test func installerAgrees() async throws {
+        let script = try #require(KanataConstants.bundledScriptsDir).appendingPathComponent("install.sh")
+        let text = try String(contentsOf: script, encoding: .utf8)
+        #expect(text.contains("\nKANATA_VERSION=\"\(KanataVersions.defaultKanata)\"\n"))
+        #expect(text.contains("\nDRIVER_VERSION=\"\(KanataVersions.defaultDriver)\"\n"))
+
+        try #require(getuid() != 0)
+        for kanata in ["v1.12.0", "v1.13.0", "v2.0.0"] {
+            for driver in ["v6.2.0", "v7.0.0", "v8.0.0", "v9.1.0", "v10.0.0"] {
+                let r = await Shell.run(
+                    "/bin/sh", [script.path, "--kanata-version", kanata, "--driver-version", driver])
+                let accepted = r.err.contains("must run as root")
+                #expect(accepted == (KanataVersions.problem(kanata: kanata, driver: driver) == nil),
+                        "\(kanata) + \(driver): \(r.err)")
+            }
+        }
     }
 }
 
